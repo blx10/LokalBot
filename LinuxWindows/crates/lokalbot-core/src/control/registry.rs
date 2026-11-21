@@ -547,6 +547,7 @@ mod tests {
             "recordSystemAudio",
             "calendarEvolutionEnabled",
             "adDirectoryEnabled",
+            "calendarOutlookEnabled",
             "checkForUpdates",
         ] {
             assert_eq!(spec(key).unwrap().tier, SettingTier::Consent, "{key}");
