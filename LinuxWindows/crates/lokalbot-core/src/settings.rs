@@ -144,6 +144,7 @@ pub struct Settings {
     pub use_calendar_agenda: bool,
     pub meeting_notes_use_calendar_context: bool,
     pub calendar_evolution_enabled: bool,
+    pub ad_directory_enabled: bool,
     pub calendar_my_email_addresses: String,
 
     pub selection_actions_enabled: bool,
@@ -367,6 +368,7 @@ impl Default for Settings {
             use_calendar_agenda: false,
             meeting_notes_use_calendar_context: true,
             calendar_evolution_enabled: true,
+            ad_directory_enabled: false,
             calendar_my_email_addresses: String::new(),
             selection_actions_enabled: false,
             selection_actions_shortcut: "Ctrl+Alt+Space".into(),

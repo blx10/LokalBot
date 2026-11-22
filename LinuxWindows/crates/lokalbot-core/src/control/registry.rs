@@ -546,6 +546,7 @@ mod tests {
             "meetingNoteExportFolder",
             "recordSystemAudio",
             "calendarEvolutionEnabled",
+            "adDirectoryEnabled",
             "checkForUpdates",
         ] {
             assert_eq!(spec(key).unwrap().tier, SettingTier::Consent, "{key}");

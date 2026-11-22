@@ -1768,6 +1768,15 @@ pub(super) fn table() -> Vec<SettingSpec> {
             "Linux: also read calendars from Evolution Data Server, which includes GNOME Online Accounts.",
         ),
         e(
+            "adDirectoryEnabled",
+            Recording,
+            "Look up speaker names in Active Directory",
+            Bool,
+            Consent,
+            "active directory ldap ad domain speaker lookup windows",
+            "Windows: search your local Active Directory by displayName when naming speakers.",
+        ),
+        e(
             "calendarMyEmailAddresses",
             Recording,
             "My email addresses",
