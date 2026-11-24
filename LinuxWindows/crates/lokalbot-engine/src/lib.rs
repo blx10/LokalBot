@@ -120,6 +120,7 @@ impl Shared {
             settings.parallel_remote_api_jobs,
             settings.effective_parallel_remote_api_job_limit(),
         );
+        lokalbot_ai::http::set_trust_system_root_certs(settings.trust_system_root_certs);
         Arc::new(Shared {
             library,
             settings: RwLock::new(settings),
@@ -721,6 +722,7 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     settings.parallel_remote_api_jobs,
                     settings.effective_parallel_remote_api_job_limit(),
                 );
+                lokalbot_ai::http::set_trust_system_root_certs(settings.trust_system_root_certs);
                 *shared.settings.write() = *settings;
                 if parallel_changed {
                     pipeline.settings_changed();

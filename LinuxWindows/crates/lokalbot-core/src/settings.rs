@@ -96,6 +96,7 @@ pub struct Settings {
     pub post_correction_api_key: String,
     #[serde(skip)]
     pub think_api_key: String,
+    pub trust_system_root_certs: bool,
     pub summarizer_backend: SummarizerBackend,
     #[serde(rename = "builtInModelID")]
     pub built_in_model_id: String,
@@ -338,6 +339,7 @@ impl Default for Settings {
             disable_local_llama_server: false,
             post_correction_api_key: String::new(),
             think_api_key: String::new(),
+            trust_system_root_certs: false,
             summarizer_backend: SummarizerBackend::BuiltIn,
             built_in_model_id: "qwen3.5-4b-lokalbot-v4".into(),
             ollama_base_url: "http://localhost:11434".into(),
