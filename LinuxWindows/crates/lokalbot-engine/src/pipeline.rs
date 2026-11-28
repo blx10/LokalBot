@@ -537,10 +537,11 @@ impl Inner {
                     },
                 };
                 let stt_run = self.shared.begin_model_run(
-                    "STT",
-                    multi_cfg.primary.id.clone(),
-                    Some("Detecting speech".into()),
+                    "VAD",
+                    "silero-vad",
+                    Some(format!("{} · Detecting speech", meeting.display_title())),
                 );
+                let multi_stage = std::cell::Cell::new(0u8);
                 let (transcript, multi_result) = transcribe_meeting_multi_stt(
                     &self.shared,
                     &meeting,
@@ -550,7 +551,17 @@ impl Inner {
                     &options,
                     &mut |progress| match progress {
                         lokalbot_speech::MultiSttProgress::DetectingSpeech => {
-                            stt_run.update("VAD", Some("Detecting speech".into()));
+                            if multi_stage.get() != 0 {
+                                multi_stage.set(0);
+                                stt_run.transition(
+                                    "VAD",
+                                    "silero-vad",
+                                    Some(format!(
+                                        "{} · Detecting speech",
+                                        meeting.display_title()
+                                    )),
+                                );
+                            }
                             self.stage(
                                 &meeting,
                                 Stage::PreparingModel("speech detection".into()),
@@ -559,7 +570,17 @@ impl Inner {
                             )
                         }
                         lokalbot_speech::MultiSttProgress::IdentifyingSpeakers => {
-                            stt_run.update("Diarization", Some("Separating speakers".into()));
+                            if multi_stage.get() != 1 {
+                                multi_stage.set(1);
+                                stt_run.transition(
+                                    "Diarization",
+                                    "pyannote + titanet",
+                                    Some(format!(
+                                        "{} · Separating speakers",
+                                        meeting.display_title()
+                                    )),
+                                );
+                            }
                             self.stage(
                                 &meeting,
                                 Stage::IdentifyingSpeakers,
@@ -573,7 +594,15 @@ impl Inner {
                             total_passes,
                         } => {
                             let label = format!("{model_id} ({})", pass_device(pass));
-                            stt_run.update(label, Some(format!("Pass {pass}/{total_passes} · loading")));
+                            multi_stage.set((pass + 1) as u8);
+                            stt_run.transition(
+                                "STT",
+                                label,
+                                Some(format!(
+                                    "{} · Pass {pass}/{total_passes} · loading",
+                                    meeting.display_title()
+                                )),
+                            );
                             self.stage(
                                 &meeting,
                                 Stage::PreparingModel(model_id),
@@ -582,17 +611,17 @@ impl Inner {
                             )
                         }
                         lokalbot_speech::MultiSttProgress::Transcribing {
-                            model_id,
                             pass,
                             total_passes,
                             fraction,
+                            ..
                         } => {
                             self.shared.speech.stand_aside();
-                            let label = format!("{model_id} ({})", pass_device(pass));
-                            stt_run.update(
-                                label,
-                                Some(format!("Pass {pass}/{total_passes} · {:.0}%", fraction * 100.0)),
-                            );
+                            stt_run.update_detail(Some(format!(
+                                "{} · Pass {pass}/{total_passes} · {:.0}%",
+                                meeting.display_title(),
+                                fraction * 100.0
+                            )));
                             self.stage(
                                 &meeting,
                                 Stage::Transcribing,
@@ -606,10 +635,11 @@ impl Inner {
                 (transcript, Some(multi_result.segments))
             } else {
                 let stt_run = self.shared.begin_model_run(
-                    "STT",
-                    settings.transcription_model.clone(),
-                    Some("Transcribing".into()),
+                    "VAD",
+                    "silero-vad",
+                    Some(format!("{} · Detecting speech", meeting.display_title())),
                 );
+                let stt_stage = std::cell::Cell::new(0u8);
                 let detailed = self
                     .shared
                     .speech
@@ -626,10 +656,21 @@ impl Inner {
                                         fraction,
                                     } => {
                                         self.shared.speech.stand_aside();
-                                        stt_run.update_detail(Some(format!(
-                                            "{:.0}%",
+                                        let detail = format!(
+                                            "{} · {:.0}%",
+                                            meeting.display_title(),
                                             fraction * 100.0
-                                        )));
+                                        );
+                                        if stt_stage.get() != 2 {
+                                            stt_stage.set(2);
+                                            stt_run.transition(
+                                                "STT",
+                                                settings.transcription_model.clone(),
+                                                Some(detail),
+                                            );
+                                        } else {
+                                            stt_run.update_detail(Some(detail));
+                                        }
                                         self.stage(
                                             &meeting,
                                             Stage::Transcribing,
@@ -638,7 +679,17 @@ impl Inner {
                                         )
                                     }
                                     lokalbot_speech::TranscribeProgress::IdentifyingSpeakers => {
-                                        stt_run.update_detail(Some("Separating speakers".into()));
+                                        if stt_stage.get() != 1 {
+                                            stt_stage.set(1);
+                                            stt_run.transition(
+                                                "Diarization",
+                                                "pyannote + titanet",
+                                                Some(format!(
+                                                    "{} · Separating speakers",
+                                                    meeting.display_title()
+                                                )),
+                                            );
+                                        }
                                         self.stage(
                                             &meeting,
                                             Stage::IdentifyingSpeakers,
@@ -775,7 +826,7 @@ impl Inner {
             let summary_run = self.shared.begin_model_run(
                 "Summary",
                 think.display_name(),
-                Some("Writing notes".into()),
+                Some(format!("{} · Writing notes", meeting.display_title())),
             );
             let notes = lokalbot_ai::notes::generate_meeting_notes_with(
                 &think,
@@ -785,7 +836,10 @@ impl Inner {
                 &settings,
                 &options,
                 &mut |detail: &str| {
-                    summary_run.update_detail(Some(detail.to_string()));
+                    summary_run.update_detail(Some(format!(
+                        "{} · {detail}",
+                        meeting.display_title()
+                    )));
                     self.stage(&meeting, Stage::Summarizing, detail, None)
                 },
             )?;
