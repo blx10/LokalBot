@@ -251,12 +251,14 @@ impl SettingsPage {
                 cx,
             ));
         }
-        if snapshot.active_runs.is_empty() && snapshot.completed_runs.is_empty() {
-            column = column.child(generation_row(
-                lokalbot_i18n::tr("Session jobs").into(),
-                lokalbot_i18n::tr("None yet").to_string(),
-                cx,
-            ));
+        if !snapshot.active_runs.is_empty() || !snapshot.completed_runs.is_empty() {
+            column = column.child(
+                div()
+                    .text_size(ty::BODY)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(lb.text)
+                    .child(lokalbot_i18n::tr("Jobs")),
+            );
         }
         for run in &snapshot.active_runs {
             let timing = match &run.detail {
