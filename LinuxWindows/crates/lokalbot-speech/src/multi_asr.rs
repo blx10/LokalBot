@@ -206,7 +206,7 @@ pub struct MultiSttRunner {
     paths: LibraryPaths,
     config: MultiSttConfig,
     loader: Arc<dyn PassLoader>,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl MultiSttRunner {
@@ -221,7 +221,7 @@ impl MultiSttRunner {
             paths,
             config,
             loader,
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -234,8 +234,13 @@ impl MultiSttRunner {
             paths,
             config,
             loader,
-            cancelled: AtomicBool::new(false),
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancelled = cancel;
+        self
     }
 
     pub fn cancel(&self) {
@@ -276,7 +281,7 @@ impl MultiSttRunner {
         options: &TranscribeOptions,
         progress: &mut dyn FnMut(MultiSttProgress),
     ) -> Result<MultiSttResult> {
-        self.cancelled.store(false, Ordering::Relaxed);
+        self.check_cancelled()?;
         let language = normalized_language(options.language.as_deref());
         self.validate_all_languages(language)?;
         let resolver = self.config.resolver();
@@ -307,7 +312,7 @@ impl MultiSttRunner {
         options: &TranscribeOptions,
         progress: &mut dyn FnMut(MultiSttProgress),
     ) -> Result<MultiSttResult> {
-        self.cancelled.store(false, Ordering::Relaxed);
+        self.check_cancelled()?;
         let language = normalized_language(options.language.as_deref());
         self.validate_all_languages(language)?;
         let resolver = self.config.resolver();

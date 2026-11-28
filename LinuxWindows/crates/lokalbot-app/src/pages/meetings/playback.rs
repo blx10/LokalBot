@@ -289,16 +289,26 @@ impl MeetingsPage {
         if self.selection_busy {
             return;
         }
-        if self.data.read(cx).is_processing(doc.meeting.id) {
+        if self.data.read(cx).is_actively_processing(doc.meeting.id) {
             self.data.update(cx, |data, cx| {
                 data.show_error(
                     lokalbot_i18n::tr(
-                        "Wait for meeting processing to finish before changing its boundaries.",
+                        "Wait for or cancel meeting processing before changing its boundaries.",
                     ),
                     cx,
                 );
             });
             return;
+        }
+        if self.data.read(cx).is_queued(doc.meeting.id) {
+            self.data.update(cx, |data, cx| {
+                data.request(
+                    AppEvent::CancelProcessing {
+                        meeting_id: doc.meeting.id,
+                    },
+                    cx,
+                );
+            });
         }
         self.pause_playback();
         self.selection_busy = true;

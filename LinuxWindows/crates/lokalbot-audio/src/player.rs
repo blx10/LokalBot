@@ -217,8 +217,8 @@ impl Player {
         let both = mic.is_some() && system.is_some();
         let mut tracks = Vec::new();
         for (path, gain) in [
-            (system, if both { 0.85 } else { 1.0 }),
-            (mic, if both { 0.55 } else { 1.0 }),
+            (system, if both { 0.80 } else { 1.0 }),
+            (mic, 1.0),
         ] {
             let Some(path) = path else { continue };
             let reader = TrackReader::open(path)
@@ -565,13 +565,30 @@ mod tests {
         let out = drain(&player, 1_000);
         assert_eq!(out.len(), 32_000);
         assert!(
-            (out[100] - 0.5 * (0.55 + 0.85)).abs() < 1e-3,
+            (out[100] - 0.5 * (1.0 + 0.80)).abs() < 1e-3,
             "{}",
             out[100]
         );
-        assert!((out[20_000] - 0.5 * 0.85).abs() < 1e-3);
+        assert!((out[20_000] - 0.5 * 0.80).abs() < 1e-3);
         assert!(!player.is_playing());
         assert!((player.position() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mixes_both_tracks_clamps_and_prioritizes_mic() {
+        let (_dir, player) = player_with(&vec![0.8; 16_000], &vec![0.8; 16_000]);
+        player.state.lock().playing = true;
+        let out = drain(&player, 1_000);
+        assert_eq!(out.len(), 16_000);
+        assert!((out[100] - 1.0).abs() < 1e-3, "{}", out[100]);
+
+        let (_dir2, mic_only_loud) = player_with(&vec![0.6; 16_000], &vec![0.0; 16_000]);
+        let (_dir3, sys_only_loud) = player_with(&vec![0.0; 16_000], &vec![0.6; 16_000]);
+        mic_only_loud.state.lock().playing = true;
+        sys_only_loud.state.lock().playing = true;
+        let mic_out = drain(&mic_only_loud, 1_000);
+        let sys_out = drain(&sys_only_loud, 1_000);
+        assert!(mic_out[100] > sys_out[100]);
     }
 
     #[test]

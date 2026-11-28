@@ -7,6 +7,10 @@ use crate::model::activity::ScreenContextMode;
 
 const DREAMING_FIRST_ELIGIBLE_KEY: &str = "dreamingFirstEligibleDayKey";
 
+pub const DEFAULT_PARALLEL_REMOTE_API_JOB_LIMIT: usize = 4;
+pub const MIN_PARALLEL_REMOTE_API_JOB_LIMIT: usize = 1;
+pub const MAX_PARALLEL_REMOTE_API_JOB_LIMIT: usize = 16;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -32,6 +36,8 @@ pub struct Settings {
     pub microphone_device: String,
     pub auto_transcribe: bool,
     pub auto_summarize: bool,
+    pub parallel_remote_api_jobs: bool,
+    pub parallel_remote_api_job_limit: usize,
     pub note_template: NoteTemplate,
     pub summary_language: String,
     pub multi_speaker_diarization: bool,
@@ -271,6 +277,8 @@ impl Default for Settings {
             microphone_device: String::new(),
             auto_transcribe: true,
             auto_summarize: true,
+            parallel_remote_api_jobs: false,
+            parallel_remote_api_job_limit: DEFAULT_PARALLEL_REMOTE_API_JOB_LIMIT,
             note_template: NoteTemplate::Meeting,
             summary_language: "match".into(),
             multi_speaker_diarization: true,
@@ -463,6 +471,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn effective_parallel_remote_api_job_limit(&self) -> usize {
+        self.parallel_remote_api_job_limit.clamp(
+            MIN_PARALLEL_REMOTE_API_JOB_LIMIT,
+            MAX_PARALLEL_REMOTE_API_JOB_LIMIT,
+        )
+    }
+
     pub fn learns_from_dictation(&self) -> bool {
         self.ask_memory_enabled
             && self.personal_learning_enabled
@@ -1661,5 +1676,49 @@ mod tests {
         assert_eq!(roundtrip["cotypingFullAcceptKey"], -2);
         assert_eq!(roundtrip["cotypingTabMovesToNextField"], true);
         assert_eq!(roundtrip["cotypingPauseInLowPowerMode"], false);
+    }
+
+    #[test]
+    fn parallel_remote_api_job_settings_round_trip_and_clamp() {
+        let defaults = Settings::default();
+        assert!(!defaults.parallel_remote_api_jobs);
+        assert_eq!(
+            defaults.parallel_remote_api_job_limit,
+            DEFAULT_PARALLEL_REMOTE_API_JOB_LIMIT
+        );
+        assert_eq!(
+            defaults.effective_parallel_remote_api_job_limit(),
+            DEFAULT_PARALLEL_REMOTE_API_JOB_LIMIT
+        );
+
+        let decoded: Settings = serde_json::from_str(
+            r#"{"parallelRemoteApiJobs":true,"parallelRemoteApiJobLimit":8}"#,
+        )
+        .unwrap();
+        assert!(decoded.parallel_remote_api_jobs);
+        assert_eq!(decoded.parallel_remote_api_job_limit, 8);
+        assert_eq!(decoded.effective_parallel_remote_api_job_limit(), 8);
+
+        let roundtrip = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(roundtrip["parallelRemoteApiJobs"], true);
+        assert_eq!(roundtrip["parallelRemoteApiJobLimit"], 8);
+
+        let low = Settings {
+            parallel_remote_api_job_limit: 0,
+            ..Settings::default()
+        };
+        assert_eq!(
+            low.effective_parallel_remote_api_job_limit(),
+            MIN_PARALLEL_REMOTE_API_JOB_LIMIT
+        );
+
+        let high = Settings {
+            parallel_remote_api_job_limit: 99,
+            ..Settings::default()
+        };
+        assert_eq!(
+            high.effective_parallel_remote_api_job_limit(),
+            MAX_PARALLEL_REMOTE_API_JOB_LIMIT
+        );
     }
 }

@@ -888,6 +888,22 @@ impl AppData {
             .is_some_and(|stage| !matches!(stage, ProcessingStage::Failed(_)))
     }
 
+    pub fn is_actively_processing(&self, meeting_id: Uuid) -> bool {
+        self.processing.get(&meeting_id).is_some_and(|stage| {
+            !matches!(
+                stage,
+                ProcessingStage::Queued | ProcessingStage::Failed(_)
+            )
+        })
+    }
+
+    pub fn is_queued(&self, meeting_id: Uuid) -> bool {
+        matches!(
+            self.processing.get(&meeting_id),
+            Some(ProcessingStage::Queued)
+        )
+    }
+
     pub fn import_recordings(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         let files: Vec<_> = paths.into_iter().filter(|p| p.is_file()).collect();
         if files.is_empty() {
@@ -1267,6 +1283,9 @@ pub enum AppEvent {
         post_correct: bool,
         summarize: bool,
         preset: Option<lokalbot_core::processing_log::ProcessingPreset>,
+    },
+    CancelProcessing {
+        meeting_id: Uuid,
     },
     RegenerateDigest(chrono::NaiveDate),
     AskQuestion {

@@ -21,20 +21,36 @@ pub fn speakers(transcript: Option<&Transcript>, names: &Speakers) -> Vec<Speake
         return Vec::new();
     };
     let unnamed: HashSet<String> = unnamed_speaker_keys(transcript).into_iter().collect();
-    let mut seen = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    let mut seen_user = false;
+    let mut seen_named = HashSet::new();
     let ordered: Vec<Speaker> = transcript
         .segments
         .iter()
         .filter_map(|segment| {
             let key = Transcript::canonical_speaker_key(&segment.speaker);
-            if !seen.insert(key.clone()) {
+            if !seen_keys.insert(key.clone()) {
                 return None;
             }
+            let is_user = names.is_user(&key);
+            let needs_name = unnamed.contains(&key);
+            let name = names.name(&key);
+            if is_user {
+                if seen_user {
+                    return None;
+                }
+                seen_user = true;
+            } else if !needs_name {
+                let normalized = name.trim().to_lowercase();
+                if !seen_named.insert(normalized) {
+                    return None;
+                }
+            }
             Some(Speaker {
-                name: names.name(&key),
+                name,
                 color: names.color_index(&key),
-                is_user: names.is_user(&key),
-                needs_name: unnamed.contains(&key),
+                is_user,
+                needs_name,
                 key,
             })
         })
@@ -951,5 +967,62 @@ mod tests {
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].profile_id, Some(profile_id));
         assert_eq!(choices[0].name, "Ada");
+    }
+
+    #[test]
+    fn speakers_collapses_user_and_duplicate_named_chips_but_keeps_unnamed_separate() {
+        let seg = |start: f64,
+                   end: f64,
+                   speaker: &str,
+                   text: &str,
+                   attribution: Option<lokalbot_core::SpeakerAttribution>| {
+            lokalbot_core::Segment {
+                start,
+                end,
+                speaker: speaker.into(),
+                text: text.into(),
+                confidence: None,
+                timing_precision: None,
+                attribution,
+            }
+        };
+        let user_attr = Some(lokalbot_core::SpeakerAttribution {
+            source: lokalbot_core::AttributionSource::Microphone,
+            identity: lokalbot_core::SpeakerIdentity::User,
+            method: lokalbot_core::AttributionMethod::Track,
+        });
+        let mut transcript = Transcript::default();
+        transcript.segments = vec![
+            seg(0.0, 1.0, "me", "hello", user_attr),
+            seg(1.0, 2.0, "me 2", "again", user_attr),
+            seg(2.0, 3.0, "them", "hi", None),
+            seg(3.0, 4.0, "them 2", "hey", None),
+            seg(4.0, 5.0, "them 3", "who", None),
+            seg(5.0, 6.0, "them 4", "what", None),
+        ];
+        transcript.speaker_aliases.insert("me".into(), "Me".into());
+        transcript
+            .speaker_aliases
+            .insert("me 2".into(), "Me".into());
+        transcript
+            .speaker_aliases
+            .insert("them".into(), "Alice".into());
+        transcript
+            .speaker_aliases
+            .insert("them 2".into(), "  alice ".into());
+        let names = Speakers::new(Some(&transcript));
+        let chips = speakers(Some(&transcript), &names);
+        assert_eq!(chips.len(), 4);
+        assert!(chips[0].is_user);
+        assert_eq!(chips[1].name, "Alice");
+        assert!(!chips[1].needs_name);
+        assert_eq!(chips[2].key, "them 3");
+        assert!(chips[2].needs_name);
+        assert_eq!(chips[3].key, "them 4");
+        assert!(chips[3].needs_name);
+        assert_eq!(
+            unnamed_speaker_keys(&transcript),
+            vec!["them 3".to_string(), "them 4".to_string()]
+        );
     }
 }
