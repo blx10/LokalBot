@@ -113,6 +113,17 @@ impl ActiveModels {
         }
     }
 
+    pub fn transition(
+        &self,
+        id: u64,
+        kind: impl Into<String>,
+        model: impl Into<String>,
+        detail: Option<String>,
+    ) -> u64 {
+        self.finish(id);
+        self.start(kind, model, detail)
+    }
+
     pub fn completed(&self) -> Vec<CompletedModelRun> {
         self.history.lock().iter().cloned().collect()
     }
@@ -134,7 +145,7 @@ impl ActiveModels {
 
 pub(crate) struct ModelRunGuard<'a> {
     tracker: &'a ActiveModels,
-    id: u64,
+    id: AtomicU64,
 }
 
 impl<'a> ModelRunGuard<'a> {
@@ -145,22 +156,38 @@ impl<'a> ModelRunGuard<'a> {
         detail: Option<String>,
     ) -> Self {
         let id = tracker.start(kind, model, detail);
-        Self { tracker, id }
+        Self {
+            tracker,
+            id: AtomicU64::new(id),
+        }
     }
 
     #[allow(dead_code)]
     pub(crate) fn update(&self, model: impl Into<String>, detail: Option<String>) {
-        self.tracker.update(self.id, model, detail);
+        self.tracker
+            .update(self.id.load(Ordering::Relaxed), model, detail);
     }
 
     pub(crate) fn update_detail(&self, detail: Option<String>) {
-        self.tracker.update_detail(self.id, detail);
+        self.tracker
+            .update_detail(self.id.load(Ordering::Relaxed), detail);
+    }
+
+    pub(crate) fn transition(
+        &self,
+        kind: impl Into<String>,
+        model: impl Into<String>,
+        detail: Option<String>,
+    ) {
+        let prev = self.id.load(Ordering::Relaxed);
+        let next = self.tracker.transition(prev, kind, model, detail);
+        self.id.store(next, Ordering::Relaxed);
     }
 }
 
 impl Drop for ModelRunGuard<'_> {
     fn drop(&mut self) {
-        self.tracker.finish(self.id);
+        self.tracker.finish(self.id.load(Ordering::Relaxed));
     }
 }
 
@@ -367,6 +394,14 @@ mod tests {
         assert_eq!(completed2.len(), 2);
         assert_eq!(completed2[0].kind, "Summary");
         assert_eq!(completed2[1].kind, "STT");
+
+        let guard = ModelRunGuard::new(&tracker, "VAD", "silero-vad", Some("Detecting".into()));
+        assert_eq!(tracker.snapshot()[0].kind, "VAD");
+        guard.transition("Diarization", "pyannote", Some("Separating".into()));
+        assert_eq!(tracker.snapshot()[0].kind, "Diarization");
+        assert_eq!(tracker.completed()[0].kind, "VAD");
+        drop(guard);
+        assert_eq!(tracker.completed()[0].kind, "Diarization");
     }
 
     #[test]
