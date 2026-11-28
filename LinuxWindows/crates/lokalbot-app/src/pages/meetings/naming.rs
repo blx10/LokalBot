@@ -679,7 +679,7 @@ impl NamingSheet {
         let expected = query.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(180))
+                .timer(std::time::Duration::from_millis(300))
                 .await;
             let found = cx
                 .background_spawn(async move {
