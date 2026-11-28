@@ -67,6 +67,12 @@ fn stop_reading_off_page(data: &Entity<AppData>, cx: &mut App) {
 }
 
 pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
+    if let AppEvent::CancelProcessing { meeting_id } = event {
+        if let Some(engine) = cx.try_global::<EngineHandle>() {
+            engine.0.cancel_processing(*meeting_id);
+        }
+        return true;
+    }
     let command = match event {
         AppEvent::LearnSpeakerVoices => Command::LearnSpeakerVoices,
         AppEvent::StartRecording => Command::StartRecording {

@@ -311,6 +311,20 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| on_off(s.auto_summarize),
     },
     Entry {
+        id: "settings.parallelRemoteApiJobs",
+        title: "Run external API jobs in parallel",
+        category: Meetings,
+        aliases: "parallel external api remote queue concurrency jobs",
+        value: |s| on_off(s.parallel_remote_api_jobs),
+    },
+    Entry {
+        id: "settings.parallelRemoteApiJobLimit",
+        title: "Parallel external API job limit",
+        category: Meetings,
+        aliases: "parallel external api remote concurrency limit max jobs",
+        value: |s| s.effective_parallel_remote_api_job_limit().to_string(),
+    },
+    Entry {
         id: "settings.noteTemplate",
         title: "Notes template",
         category: Meetings,

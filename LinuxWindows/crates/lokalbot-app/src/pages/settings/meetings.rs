@@ -398,6 +398,8 @@ impl SettingsPage {
             );
 
         let models_data = data_entity.clone();
+        let parallel_limit = settings.effective_parallel_remote_api_job_limit();
+        let parallel_limit_data = data_entity.clone();
         let processing = Section::new(lokalbot_i18n::tr("Processing"))
             .row(
                 "settings.autoTranscribe",
@@ -418,6 +420,43 @@ impl SettingsPage {
                     None,
                     settings.auto_summarize,
                     |s, v| s.auto_summarize = v,
+                    cx,
+                ),
+            )
+            .row(
+                "settings.parallelRemoteApiJobs",
+                self.toggle(
+                    "settings.parallelRemoteApiJobs",
+                    "Run external API jobs in parallel",
+                    Some("Runs external API transcription, post-correction, and summarization concurrently instead of waiting in the queue. Local models still run one at a time."),
+                    settings.parallel_remote_api_jobs,
+                    |s, v| s.parallel_remote_api_jobs = v,
+                    cx,
+                ),
+            )
+            .row(
+                "settings.parallelRemoteApiJobLimit",
+                settings_row::row(
+                    "settings.parallelRemoteApiJobLimit",
+                    "Parallel external API job limit",
+                    Some("Maximum number of external API jobs that can run at the same time.".into()),
+                    settings_row::stepper(
+                        "settings-parallel-remote-api-job-limit",
+                        parallel_limit.to_string(),
+                        parallel_limit > lokalbot_core::settings::MIN_PARALLEL_REMOTE_API_JOB_LIMIT,
+                        parallel_limit < lokalbot_core::settings::MAX_PARALLEL_REMOTE_API_JOB_LIMIT,
+                        move |step, _, cx| {
+                            let next = (parallel_limit as isize + step as isize).clamp(
+                                lokalbot_core::settings::MIN_PARALLEL_REMOTE_API_JOB_LIMIT as isize,
+                                lokalbot_core::settings::MAX_PARALLEL_REMOTE_API_JOB_LIMIT as isize,
+                            ) as usize;
+                            parallel_limit_data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.parallel_remote_api_job_limit = next, cx)
+                            });
+                        },
+                        cx,
+                    ),
+                    self.is_focused("settings.parallelRemoteApiJobLimit"),
                     cx,
                 ),
             )

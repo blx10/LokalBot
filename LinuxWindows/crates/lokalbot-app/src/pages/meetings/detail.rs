@@ -799,7 +799,9 @@ impl MeetingsPage {
         let (current, active_end, raw_duration) =
             self.playback_times(doc.meeting.duration_seconds());
         let caption = caption_at(doc, current);
+        let is_actively_processing = self.data.read(cx).is_actively_processing(doc.meeting.id);
         let is_busy = self.selection_busy || self.data.read(cx).is_processing(doc.meeting.id);
+        let trim_busy = self.selection_busy || is_actively_processing;
         let has_trimmed_boundaries = doc.meeting.valid_content_range().is_some();
         let scrub_progress = match self.waveform_drag {
             Some((crate::ui::waveform::WaveformDrag::Scrub, frac)) => Some(frac),
@@ -834,7 +836,7 @@ impl MeetingsPage {
                 } else {
                     crate::ui::waveform::HEIGHT
                 },
-                is_busy,
+                is_busy: trim_busy,
                 is_dragging: self.waveform_drag.is_some(),
                 allow_escape_clear: !window.has_active_dialog(cx) && !self.find.open,
                 has_trimmed_boundaries,
@@ -999,7 +1001,13 @@ impl MeetingsPage {
                     ),
             )
             .when_some(self.waveform_selection.selection(), |this, range| {
-                this.child(self.render_selection_bar(range, is_busy, cx))
+                this.child(self.render_selection_bar(
+                    range,
+                    trim_busy,
+                    is_busy,
+                    is_actively_processing,
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -1007,7 +1015,9 @@ impl MeetingsPage {
     fn render_selection_bar(
         &self,
         range: lokalbot_core::ContentRange,
+        trim_busy: bool,
         is_busy: bool,
+        is_actively_processing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lb = cx.lb().clone();
@@ -1033,13 +1043,34 @@ impl MeetingsPage {
                     )),
             )
             .child(div().flex_1())
+            .when(is_actively_processing, |this| {
+                this.child(
+                    div()
+                        .text_size(ty::CAPTION)
+                        .text_color(lb.supporting)
+                        .child(lokalbot_i18n::tr("Processing in progress")),
+                )
+                .child(
+                    ui::controls::bordered(
+                        "meeting-selection-cancel",
+                        lokalbot_i18n::tr("Cancel"),
+                    )
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_processing(cx))),
+                )
+            })
             .child(
                 ui::controls::bordered(
                     "meeting-selection-trim",
                     lokalbot_i18n::tr("Trim to Selection"),
                 )
                 .small()
-                .disabled(is_busy)
+                .disabled(trim_busy)
+                .when(is_actively_processing, |this| {
+                    this.tooltip(lokalbot_i18n::tr(
+                        "Wait for or cancel processing before trimming.",
+                    ))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.trim_to_selection(range, cx))),
             )
             .child(
@@ -1319,6 +1350,10 @@ impl MeetingsPage {
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.retry_processing(cx)))
                     .into_any_element(),
+                    ui::controls::bordered("status-cancel", lokalbot_i18n::tr("Cancel"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_processing(cx)))
+                        .into_any_element(),
                 ],
                 cx,
             ),
@@ -1335,8 +1370,9 @@ impl MeetingsPage {
                         ))
                     })
                     .into_any_element();
-                let trailing = if awaits_first && doc.has_transcript() {
-                    vec![
+                let mut trailing = Vec::new();
+                if awaits_first && doc.has_transcript() {
+                    trailing.push(
                         ui::controls::bordered(
                             "meeting-read-transcript",
                             lokalbot_i18n::tr("Read the transcript"),
@@ -1346,10 +1382,14 @@ impl MeetingsPage {
                             cx.listener(|this, _, _, cx| this.set_tab(MeetingTab::Transcript, cx)),
                         )
                         .into_any_element(),
-                    ]
-                } else {
-                    Vec::new()
-                };
+                    );
+                }
+                trailing.push(
+                    ui::controls::bordered("status-cancel", lokalbot_i18n::tr("Cancel"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_processing(cx)))
+                        .into_any_element(),
+                );
                 self.banner(BannerTone::Info, None, true, message, trailing, cx)
             }
         }
@@ -2336,6 +2376,14 @@ impl MeetingsPage {
         if let Some(meeting_id) = self.selected {
             self.data
                 .update(cx, |data, cx| data.retry_processing(meeting_id, cx));
+        }
+    }
+
+    pub(super) fn cancel_processing(&mut self, cx: &mut Context<Self>) {
+        if let Some(meeting_id) = self.selected {
+            self.data.update(cx, |data, cx| {
+                data.request(crate::state::AppEvent::CancelProcessing { meeting_id }, cx);
+            });
         }
     }
 

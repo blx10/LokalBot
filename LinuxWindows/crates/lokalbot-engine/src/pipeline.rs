@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -21,13 +21,21 @@ pub struct Pipeline {
     inner: Arc<Inner>,
 }
 
+#[derive(Default)]
+struct SlotState {
+    local_busy: bool,
+    remote_in_flight: usize,
+}
+
 struct Inner {
     shared: Arc<Shared>,
     models: Models,
     queue: Mutex<VecDeque<Job>>,
     signal: Condvar,
     stop: AtomicBool,
-    active: Mutex<Option<Uuid>>,
+    active: Mutex<HashSet<Uuid>>,
+    cancel_tokens: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
+    slots: Mutex<SlotState>,
     waiting: Mutex<Vec<(Job, Need)>>,
 }
 
@@ -47,6 +55,7 @@ struct Job {
     user_initiated: bool,
     resumed: bool,
     preset_override: Option<ProcessingPreset>,
+    pending_multi_segments: Option<Vec<lokalbot_speech::MultiSttSegment>>,
 }
 
 impl Job {
@@ -60,6 +69,7 @@ impl Job {
             user_initiated: false,
             resumed: true,
             preset_override: None,
+            pending_multi_segments: None,
         }
     }
 
@@ -75,6 +85,9 @@ impl Job {
         preset_override: Option<ProcessingPreset>,
         user_initiated: bool,
     ) {
+        if transcribe {
+            self.pending_multi_segments = None;
+        }
         self.transcribe |= transcribe;
         self.post_correct |= post_correct;
         self.summarize = if user_initiated {
@@ -92,7 +105,9 @@ impl Job {
 
 enum Outcome {
     Done,
+    Cancelled,
     WaitingForModels(Need),
+    HandOffToExternalApi(Job),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +124,9 @@ impl Pipeline {
             queue: Mutex::new(VecDeque::new()),
             signal: Condvar::new(),
             stop: AtomicBool::new(false),
-            active: Mutex::new(None),
+            active: Mutex::new(HashSet::new()),
+            cancel_tokens: Mutex::new(HashMap::new()),
+            slots: Mutex::new(SlotState::default()),
             waiting: Mutex::new(Vec::new()),
         });
         match shared.library.list_meetings().and_then(|meetings| {
@@ -317,6 +334,7 @@ impl Pipeline {
                     user_initiated,
                     resumed: false,
                     preset_override,
+                    pending_multi_segments: None,
                 });
             }
         }
@@ -329,11 +347,11 @@ impl Pipeline {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.inner.active.lock().is_none() && self.inner.queue.lock().is_empty()
+        self.inner.active.lock().is_empty() && self.inner.queue.lock().is_empty()
     }
 
     pub fn is_processing(&self, meeting_id: Uuid) -> bool {
-        *self.inner.active.lock() == Some(meeting_id)
+        self.inner.active.lock().contains(&meeting_id)
             || self
                 .inner
                 .queue
@@ -342,60 +360,351 @@ impl Pipeline {
                 .any(|job| job.meeting_id == meeting_id)
     }
 
+    pub fn cancel(&self, meeting_id: Uuid) -> bool {
+        let removed_queued = {
+            let mut queue = self.inner.queue.lock();
+            let before = queue.len();
+            queue.retain(|job| job.meeting_id != meeting_id);
+            queue.len() != before
+        };
+        let removed_waiting = {
+            let mut waiting = self.inner.waiting.lock();
+            let before = waiting.len();
+            waiting.retain(|(job, _)| job.meeting_id != meeting_id);
+            waiting.len() != before
+        };
+        let active_token = self.inner.cancel_tokens.lock().get(&meeting_id).cloned();
+        let is_active = active_token.is_some() || self.inner.active.lock().contains(&meeting_id);
+        if let Some(token) = &active_token {
+            token.store(true, Ordering::SeqCst);
+            self.inner.shared.speech.cancel_background();
+        }
+        if !(removed_queued || removed_waiting || is_active) {
+            return false;
+        }
+        let _ = self.inner.shared.library.mark_job_completed(meeting_id);
+        if !is_active {
+            let busy = !self.inner.active.lock().is_empty() || !self.inner.queue.lock().is_empty();
+            self.inner.shared.pipeline_busy.store(busy, Ordering::Relaxed);
+            self.inner.publish_queue_length();
+            self.inner
+                .shared
+                .clear_background(&format!("meeting:{meeting_id}"));
+            self.inner.shared.emit(EngineEvent::Processing {
+                meeting_id,
+                stage: None,
+            });
+        }
+        self.inner.signal.notify_all();
+        true
+    }
+
+    pub fn settings_changed(&self) {
+        self.inner.signal.notify_all();
+    }
+
     pub fn stop(&self) {
         self.inner.stop.store(true, Ordering::Relaxed);
         self.inner.signal.notify_all();
     }
 }
 
+struct SlotGuard<'a> {
+    inner: &'a Inner,
+    meeting_id: Uuid,
+    is_remote_slot: bool,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        self.inner.cancel_tokens.lock().remove(&self.meeting_id);
+        let more = {
+            let queue = self.inner.queue.lock();
+            let mut active = self.inner.active.lock();
+            let mut slots = self.inner.slots.lock();
+            if self.is_remote_slot {
+                slots.remote_in_flight = slots.remote_in_flight.saturating_sub(1);
+            } else {
+                slots.local_busy = false;
+            }
+            active.remove(&self.meeting_id);
+            !active.is_empty() || !queue.is_empty()
+        };
+        self.inner
+            .shared
+            .pipeline_busy
+            .store(more, Ordering::Relaxed);
+        self.inner.signal.notify_all();
+    }
+}
+
+fn transcription_is_external_api(settings: &lokalbot_core::Settings) -> bool {
+    !crate::speech::MultiSttConfig::from_settings(settings).enabled
+        && lokalbot_speech::models::is_remote(&settings.transcription_model)
+        && !settings.remote_transcription_base_url.trim().is_empty()
+        && !lokalbot_core::access::is_loopback_url(&settings.remote_transcription_base_url)
+}
+
+fn post_correction_is_external_api(settings: &lokalbot_core::Settings) -> bool {
+    let url = crate::post_correction::post_correction_config(settings)
+        .map(|cfg| cfg.base_url)
+        .filter(|base| !base.trim().is_empty())
+        .unwrap_or_else(|| settings.openai_base_url.clone());
+    !url.trim().is_empty() && !lokalbot_core::access::is_loopback_url(url.trim())
+}
+
+fn summarization_is_external_api(settings: &lokalbot_core::Settings) -> bool {
+    match settings.summarizer_backend {
+        SummarizerBackend::BuiltIn => false,
+        SummarizerBackend::Ollama => {
+            !settings.ollama_base_url.trim().is_empty()
+                && !lokalbot_core::access::is_loopback_url(&settings.ollama_base_url)
+        }
+        SummarizerBackend::OpenAICompatible => {
+            !settings.openai_base_url.trim().is_empty()
+                && !lokalbot_core::access::is_loopback_url(&settings.openai_base_url)
+        }
+        SummarizerBackend::ChatGptPlan
+        | SummarizerBackend::ClaudePlan
+        | SummarizerBackend::AntigravityPlan
+        | SummarizerBackend::GeminiPlan => true,
+    }
+}
+
+fn job_uses_external_api_next(
+    job: &Job,
+    settings: &lokalbot_core::Settings,
+    has_transcript: bool,
+) -> bool {
+    let effective = match job.preset_override {
+        Some(preset) => std::borrow::Cow::Owned(apply_preset_override(settings, preset)),
+        None => std::borrow::Cow::Borrowed(settings),
+    };
+    if job.transcribe || !has_transcript {
+        transcription_is_external_api(&effective)
+    } else if job.post_correct {
+        post_correction_is_external_api(&effective)
+    } else if job.writes_notes(effective.auto_summarize) {
+        summarization_is_external_api(&effective)
+    } else {
+        false
+    }
+}
+
 impl Inner {
+    fn meeting_has_transcript(&self, meeting_id: Uuid) -> bool {
+        let Ok(Some(meeting)) = self.shared.library.meeting(meeting_id) else {
+            return false;
+        };
+        self.shared
+            .library
+            .transcript(&meeting)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    fn take_dispatchable(&self, settings: &lokalbot_core::Settings) -> Vec<(Job, bool, Arc<AtomicBool>)> {
+        let mut transcript_state: HashMap<Uuid, bool> = HashMap::new();
+        if settings.parallel_remote_api_jobs {
+            let check_ids: Vec<Uuid> = {
+                let queue = self.queue.lock();
+                queue
+                    .iter()
+                    .filter(|job| !job.transcribe)
+                    .map(|job| job.meeting_id)
+                    .collect()
+            };
+            for id in check_ids {
+                transcript_state
+                    .entry(id)
+                    .or_insert_with(|| self.meeting_has_transcript(id));
+            }
+        }
+
+        let mut queue = self.queue.lock();
+        if queue.is_empty() {
+            return Vec::new();
+        }
+        let mut active = self.active.lock();
+        let mut cancel_tokens = self.cancel_tokens.lock();
+        let mut slots = self.slots.lock();
+
+        if !settings.parallel_remote_api_jobs {
+            if slots.local_busy || slots.remote_in_flight > 0 {
+                return Vec::new();
+            }
+            if let Some(pos) = queue
+                .iter()
+                .position(|job| !active.contains(&job.meeting_id))
+                && let Some(job) = queue.remove(pos)
+            {
+                let token = Arc::new(AtomicBool::new(false));
+                slots.local_busy = true;
+                active.insert(job.meeting_id);
+                cancel_tokens.insert(job.meeting_id, token.clone());
+                return vec![(job, false, token)];
+            }
+            return Vec::new();
+        }
+
+        let limit = settings.effective_parallel_remote_api_job_limit();
+        let mut dispatched = Vec::new();
+        let mut idx = 0;
+        while idx < queue.len() {
+            let meeting_id = queue[idx].meeting_id;
+            if active.contains(&meeting_id) {
+                idx += 1;
+                continue;
+            }
+            let has_transcript = transcript_state.get(&meeting_id).copied().unwrap_or(false);
+            let is_remote = job_uses_external_api_next(&queue[idx], settings, has_transcript);
+            if is_remote && slots.remote_in_flight < limit {
+                if let Some(job) = queue.remove(idx) {
+                    let token = Arc::new(AtomicBool::new(false));
+                    slots.remote_in_flight += 1;
+                    active.insert(job.meeting_id);
+                    cancel_tokens.insert(job.meeting_id, token.clone());
+                    dispatched.push((job, true, token));
+                    continue;
+                }
+            } else if !is_remote && !slots.local_busy {
+                if let Some(job) = queue.remove(idx) {
+                    let token = Arc::new(AtomicBool::new(false));
+                    slots.local_busy = true;
+                    active.insert(job.meeting_id);
+                    cancel_tokens.insert(job.meeting_id, token.clone());
+                    dispatched.push((job, false, token));
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+        dispatched
+    }
+
     fn run(self: Arc<Self>) {
         loop {
-            let job = loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            self.requeue_ready();
+            let settings = self.shared.settings();
+            let dispatch = self.take_dispatchable(&settings);
+            if dispatch.is_empty() {
+                let mut queue = self.queue.lock();
                 if self.stop.load(Ordering::Relaxed) {
                     return;
                 }
-                self.requeue_ready();
-                let mut queue = self.queue.lock();
-                if let Some(job) = queue.pop_front() {
-                    *self.active.lock() = Some(job.meeting_id);
-                    break job;
-                }
                 self.signal.wait_for(&mut queue, IDLE_WAKE);
-            };
-            self.publish_queue_length();
-            let meeting_id = job.meeting_id;
+                continue;
+            }
             self.shared.pipeline_busy.store(true, Ordering::Relaxed);
-            match self.process(&job) {
-                Ok(Outcome::Done) => {
-                    let _ = self.shared.library.mark_job_completed(meeting_id);
+            self.publish_queue_length();
+            for (job, is_remote_slot, cancel) in dispatch {
+                let worker = self.clone();
+                let name = if is_remote_slot {
+                    "lokalbot-pipeline-remote"
+                } else {
+                    "lokalbot-pipeline-local"
+                };
+                std::thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || worker.execute_job(job, is_remote_slot, cancel))
+                    .expect("spawning pipeline job worker");
+            }
+        }
+    }
+
+    fn has_pending_job(&self, meeting_id: Uuid) -> bool {
+        self.queue
+            .lock()
+            .iter()
+            .any(|job| job.meeting_id == meeting_id)
+            || self
+                .waiting
+                .lock()
+                .iter()
+                .any(|(job, _)| job.meeting_id == meeting_id)
+    }
+
+    fn execute_job(self: Arc<Self>, job: Job, is_remote_slot: bool, cancel: Arc<AtomicBool>) {
+        let meeting_id = job.meeting_id;
+        let _guard = SlotGuard {
+            inner: &self,
+            meeting_id,
+            is_remote_slot,
+        };
+        let mut handed_off = false;
+        match self.process(&job, is_remote_slot, &cancel) {
+            Ok(Outcome::Done) => {
+                let _ = self.shared.library.mark_job_completed(meeting_id);
+                self.shared.emit(EngineEvent::Processing {
+                    meeting_id,
+                    stage: None,
+                });
+            }
+            Ok(Outcome::Cancelled) => {
+                if !self.has_pending_job(meeting_id) {
                     self.shared.emit(EngineEvent::Processing {
                         meeting_id,
                         stage: None,
                     });
                 }
-                Ok(Outcome::WaitingForModels(need)) => {
+            }
+            Ok(Outcome::WaitingForModels(need)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    if !self.has_pending_job(meeting_id) {
+                        self.shared.emit(EngineEvent::Processing {
+                            meeting_id,
+                            stage: None,
+                        });
+                    }
+                } else {
                     self.park(job, need);
                     self.shared.emit(EngineEvent::Processing {
                         meeting_id,
                         stage: Some(Stage::WaitingForModels),
                     });
                 }
-                Err(err) => {
-                    let message = format!("{err:#}");
-                    log::error!("processing {meeting_id} failed: {message}");
-                    let _ = self.shared.library.mark_job_failed(meeting_id, &message);
+            }
+            Ok(Outcome::HandOffToExternalApi(next_job)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    if !self.has_pending_job(meeting_id) {
+                        self.shared.emit(EngineEvent::Processing {
+                            meeting_id,
+                            stage: None,
+                        });
+                    }
+                } else {
+                    handed_off = true;
+                    let mut queue = self.queue.lock();
+                    if queue.iter().all(|queued| queued.meeting_id != meeting_id) {
+                        queue.push_front(next_job);
+                    }
+                }
+            }
+            Err(err) if is_cancelled_error(&err, &cancel) => {
+                if !self.has_pending_job(meeting_id) {
                     self.shared.emit(EngineEvent::Processing {
                         meeting_id,
-                        stage: Some(Stage::Failed(message)),
+                        stage: None,
                     });
                 }
             }
-            *self.active.lock() = None;
+            Err(err) => {
+                let message = format!("{err:#}");
+                log::error!("processing {meeting_id} failed: {message}");
+                let _ = self.shared.library.mark_job_failed(meeting_id, &message);
+                self.shared.emit(EngineEvent::Processing {
+                    meeting_id,
+                    stage: Some(Stage::Failed(message)),
+                });
+            }
+        }
+        if !handed_off {
             self.shared
                 .clear_background(&format!("meeting:{meeting_id}"));
-            let more = !self.queue.lock().is_empty();
-            self.shared.pipeline_busy.store(more, Ordering::Relaxed);
             self.shared.exports.reconsider_notes();
             self.shared.routines.reconsider_evidence();
             self.shared.emit(EngineEvent::LibraryChanged);
@@ -499,9 +808,10 @@ impl Inner {
         });
     }
 
-    fn yield_to_capture(&self) {
+    fn yield_to_capture(&self, cancel: &AtomicBool) {
         while self.shared.capture_active.load(Ordering::Relaxed)
             && !self.stop.load(Ordering::Relaxed)
+            && !cancel.load(Ordering::Relaxed)
         {
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -560,7 +870,10 @@ impl Inner {
         }
     }
 
-    fn process(&self, job: &Job) -> Result<Outcome> {
+    fn process(&self, job: &Job, is_remote_slot: bool, cancel: &Arc<AtomicBool>) -> Result<Outcome> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Outcome::Cancelled);
+        }
         let library = &self.shared.library;
         let Some(meeting) = library.meeting(job.meeting_id)? else {
             return Ok(Outcome::Done);
@@ -568,11 +881,16 @@ impl Inner {
         if meeting.is_live() {
             return Ok(Outcome::Done);
         }
-        self.yield_to_capture();
+        if !is_remote_slot {
+            self.yield_to_capture(cancel);
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
+        }
         let raw_settings = self.shared.settings();
         let settings = match job.preset_override {
             Some(preset) => apply_preset_override(&raw_settings, preset),
-            None => raw_settings,
+            None => raw_settings.clone(),
         };
 
         let has_transcript = library.transcript(&meeting)?.is_some();
@@ -615,8 +933,7 @@ impl Inner {
                 .map(|c| c.primary.id.as_str())
                 .unwrap_or(&settings.transcription_model);
             let options = lokalbot_speech::TranscribeOptions {
-                language: Some(settings.transcription_language.clone())
-                    .filter(|l| l != "auto" && !l.is_empty()),
+                language: effective_transcription_language(&settings, multi_stt_cfg.as_ref()),
                 diarize: settings.multi_speaker_diarization,
                 microphone_is_user: settings.microphone_is_user,
                 vocabulary_prompt: Some(lokalbot_core::vocabulary::transcription_prompt(
@@ -667,13 +984,14 @@ impl Inner {
                     Some(format!("{} · Detecting speech", meeting.display_title())),
                 );
                 let multi_stage = std::cell::Cell::new(0u8);
-                let res = transcribe_meeting_multi_stt(
+                let res = transcribe_meeting_multi_stt_cancellable(
                     &self.shared,
                     &meeting,
                     multi_cfg,
                     audio.mic.as_deref(),
                     audio.system.as_deref(),
                     &options,
+                    cancel,
                     &mut |progress| match progress {
                         lokalbot_speech::MultiSttProgress::DetectingSpeech => {
                             if multi_stage.get() != 0 {
@@ -758,6 +1076,10 @@ impl Inner {
                 );
                 let (transcript, multi_result) = match res {
                     Ok(ok) => ok,
+                    Err(err) if is_cancelled_error(&err, cancel) => {
+                        drop(stt_run);
+                        return Ok(Outcome::Cancelled);
+                    }
                     Err(err) => {
                         let msg = format!("{err:#}");
                         stt_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
@@ -788,9 +1110,10 @@ impl Inner {
                 let detailed = self
                     .shared
                     .speech
-                    .with_in_background(
+                    .with_in_background_cancellable(
                         &self.shared,
                         &settings.transcription_model,
+                        cancel,
                         |transcriber| {
                             transcriber.transcribe_meeting_detailed(
                                 audio.mic.as_deref(),
@@ -850,6 +1173,10 @@ impl Inner {
                     .context("transcription");
                 let detailed = match detailed {
                     Ok(ok) => ok,
+                    Err(err) if is_cancelled_error(&err, cancel) => {
+                        drop(stt_run);
+                        return Ok(Outcome::Cancelled);
+                    }
                     Err(err) => {
                         let msg = format!("{err:#}");
                         stt_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
@@ -915,6 +1242,9 @@ impl Inner {
                     None,
                 )
             };
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             self.append_step_log(
                 &meeting,
                 StepKind::Transcription,
@@ -927,6 +1257,34 @@ impl Inner {
                 None,
             );
             library.save_new_transcript(&meeting, &transcript)?;
+            if !is_remote_slot && raw_settings.parallel_remote_api_jobs && !transcript.segments.is_empty()
+            {
+                let needs_remote_pc =
+                    settings.post_correction_enabled && post_correction_is_external_api(&settings);
+                let needs_remote_summary = job.writes_notes(settings.auto_summarize)
+                    && summarization_is_external_api(&settings);
+                if needs_remote_pc || (!settings.post_correction_enabled && needs_remote_summary) {
+                    if !needs_remote_pc {
+                        library.mark_transcription_completed(meeting.id)?;
+                        library.reindex_meeting(&meeting)?;
+                        self.shared.emit(EngineEvent::LibraryChanged);
+                    }
+                    return Ok(Outcome::HandOffToExternalApi(Job {
+                        meeting_id: job.meeting_id,
+                        transcribe: false,
+                        post_correct: needs_remote_pc,
+                        summarize: job.summarize,
+                        summary_follows_setting: job.summary_follows_setting,
+                        user_initiated: job.user_initiated,
+                        resumed: job.resumed,
+                        preset_override: job.preset_override,
+                        pending_multi_segments: multi_segments,
+                    }));
+                }
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             let transcript = match self.post_correct_transcript(
                 &meeting,
                 &settings,
@@ -935,10 +1293,16 @@ impl Inner {
                 multi_segments.as_deref(),
             ) {
                 Ok(refined) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(Outcome::Cancelled);
+                    }
                     library.save_new_transcript(&meeting, &refined)?;
                     refined
                 }
                 Err(err) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Ok(Outcome::Cancelled);
+                    }
                     log::warn!(
                         "post-correction failed for {}; keeping raw transcript: {err:#}",
                         meeting.id
@@ -956,6 +1320,9 @@ impl Inner {
             && let Some(transcript) = library.transcript(&meeting)?
             && !transcript.segments.is_empty()
         {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             let mut pc_settings = settings.clone();
             pc_settings.post_correction_enabled = true;
             if let Ok(refined) = self.post_correct_transcript(
@@ -963,15 +1330,26 @@ impl Inner {
                 &pc_settings,
                 job.preset_override,
                 transcript,
-                None,
+                job.pending_multi_segments.as_deref(),
             ) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(Outcome::Cancelled);
+                }
                 library.save_new_transcript(&meeting, &refined)?;
+                library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
+            } else if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            } else {
+                library.mark_transcription_completed(meeting.id)?;
             }
         }
 
         if job.writes_notes(settings.auto_summarize) {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             let Some(mut transcript) = library.transcript(&meeting)? else {
                 return Ok(Outcome::Done);
             };
@@ -1000,7 +1378,10 @@ impl Inner {
                 return Ok(Outcome::WaitingForModels(Need::Think));
             }
             library.mark_job_started(meeting.id)?;
-            self.yield_to_capture();
+            self.yield_to_capture(cancel);
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             self.stage(
                 &meeting,
                 Stage::PreparingModel("summary model".into()),
@@ -1020,7 +1401,7 @@ impl Inner {
                 checkpoint_dir: Some(folder.clone()),
                 metrics_dir: Some(folder.clone()),
                 retrying_stopped_parts: job.user_initiated,
-                cancel: None,
+                cancel: Some(cancel.clone()),
                 screen_titles: if settings.meeting_notes_use_screen_titles && !meeting.is_imported()
                 {
                     library.meeting_screen_context(&meeting).material_titles()
@@ -1050,6 +1431,10 @@ impl Inner {
                 },
             ) {
                 Ok(notes) => notes,
+                Err(err) if is_cancelled_error(&err, cancel) => {
+                    drop(summary_run);
+                    return Ok(Outcome::Cancelled);
+                }
                 Err(err) => {
                     let msg = format!("{err:#}");
                     summary_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
@@ -1069,6 +1454,9 @@ impl Inner {
                 }
             };
             drop(summary_run);
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Cancelled);
+            }
             let sum_elapsed = started.elapsed().as_secs_f64();
             self.append_step_log(
                 &meeting,
@@ -1281,6 +1669,24 @@ impl Inner {
     }
 }
 
+fn is_cancelled_error(err: &anyhow::Error, cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
+        || err
+            .downcast_ref::<lokalbot_speech::SpeechError>()
+            .is_some_and(|speech| matches!(speech, lokalbot_speech::SpeechError::Cancelled))
+}
+
+fn effective_transcription_language(
+    settings: &lokalbot_core::Settings,
+    multi_stt: Option<&crate::speech::MultiSttConfig>,
+) -> Option<String> {
+    if let Some(multi_cfg) = multi_stt {
+        return multi_cfg.language.clone();
+    }
+    Some(settings.transcription_language.trim().to_string())
+        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"))
+}
+
 fn apply_preset_override(
     settings: &lokalbot_core::Settings,
     preset: ProcessingPreset,
@@ -1312,24 +1718,32 @@ fn apply_preset_override(
                 lokalbot_speech::models::WHISPER_TURBO_TR_KHAN_MODEL.into();
             out.transcription_models.fast_helper.id =
                 lokalbot_speech::models::ZIPFORMER_OAYK_MODEL.into();
+            let lang = out.transcription_language.trim();
+            if lang.is_empty() || lang.eq_ignore_ascii_case("auto") {
+                out.transcription_language = "tr".into();
+            }
         }
     }
     out
 }
 
-pub(crate) fn transcribe_meeting_multi_stt(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transcribe_meeting_multi_stt_cancellable(
     shared: &Shared,
     meeting: &Meeting,
     config: &crate::speech::MultiSttConfig,
     mic: Option<&std::path::Path>,
     system: Option<&std::path::Path>,
     options: &lokalbot_speech::TranscribeOptions,
+    cancel: &Arc<AtomicBool>,
     progress: &mut dyn FnMut(lokalbot_speech::MultiSttProgress),
 ) -> Result<(Transcript, lokalbot_speech::MultiSttResult)> {
     let library = &shared.library;
     let mut detailed = shared
         .speech
-        .run_multi_stt_with_shared(shared, config, mic, system, options, progress)
+        .run_multi_stt_with_shared_cancellable(
+            shared, config, mic, system, options, cancel, progress,
+        )
         .context("multi-stt transcription")?;
     let mut transcript = detailed.transcript.clone();
     if let Some(range) = meeting.valid_content_range() {
@@ -1833,6 +2247,7 @@ mod tests {
             preset_override: None,
             user_initiated: false,
             resumed: false,
+            pending_multi_segments: None,
         }
     }
 
@@ -1941,6 +2356,7 @@ mod tests {
             preset_override: None,
             user_initiated: false,
             resumed: true,
+            pending_multi_segments: None,
         };
         pipeline
             .inner
@@ -2525,5 +2941,296 @@ mod tests {
         assert!(!single_pipeline.transcription_ready());
         assert!(!single_pipeline.inner.ready(Need::Transcription));
         single_pipeline.stop();
+    }
+
+    #[test]
+    fn external_api_classification_distinguishes_local_from_remote() {
+        let mut settings = lokalbot_core::Settings::default();
+        assert!(!transcription_is_external_api(&settings));
+        assert!(!post_correction_is_external_api(&settings));
+        assert!(!summarization_is_external_api(&settings));
+
+        settings.transcription_model = lokalbot_core::remote_transcription::MODEL_ID.into();
+        settings.remote_transcription_base_url = "http://127.0.0.1:9000/v1".into();
+        assert!(!transcription_is_external_api(&settings));
+        settings.remote_transcription_base_url = "https://stt.example.com/v1".into();
+        assert!(transcription_is_external_api(&settings));
+
+        settings.post_correction_base_url = "https://pc.example.com/v1".into();
+        assert!(post_correction_is_external_api(&settings));
+        settings.post_correction_base_url = "http://localhost:1234/v1".into();
+        assert!(!post_correction_is_external_api(&settings));
+
+        settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
+        settings.openai_base_url = "http://localhost:1234/v1".into();
+        assert!(!summarization_is_external_api(&settings));
+        settings.openai_base_url = "https://api.example.com/v1".into();
+        assert!(summarization_is_external_api(&settings));
+
+        settings.summarizer_backend = SummarizerBackend::ChatGptPlan;
+        assert!(summarization_is_external_api(&settings));
+
+        let summary_only = Job {
+            meeting_id: Uuid::new_v4(),
+            transcribe: false,
+            post_correct: false,
+            summarize: true,
+            summary_follows_setting: false,
+            user_initiated: true,
+            resumed: false,
+            preset_override: Some(ProcessingPreset::Lightweight),
+            pending_multi_segments: None,
+        };
+        assert!(!job_uses_external_api_next(&summary_only, &settings, true));
+    }
+
+    #[test]
+    fn take_dispatchable_runs_external_api_jobs_in_parallel_up_to_limit() {
+        let (_dir, library) = library();
+        let remote_settings = lokalbot_core::Settings {
+            auto_transcribe: false,
+            auto_summarize: false,
+            parallel_remote_api_jobs: true,
+            parallel_remote_api_job_limit: 2,
+            transcription_model: lokalbot_core::remote_transcription::MODEL_ID.into(),
+            remote_transcription_base_url: "https://stt.example.com/v1".into(),
+            ..Default::default()
+        };
+        let pipeline = pipeline(library.clone(), remote_settings.clone());
+        pipeline.stop();
+        std::thread::sleep(IDLE_WAKE * 4);
+
+        let m1 = finished_without_audio(&library);
+        let m2 = finished_without_audio(&library);
+        let m3 = finished_without_audio(&library);
+        let m4_local = finished_without_audio(&library);
+
+        let remote_job = |meeting_id: Uuid| Job {
+            meeting_id,
+            transcribe: true,
+            post_correct: false,
+            summarize: false,
+            summary_follows_setting: true,
+            user_initiated: false,
+            resumed: false,
+            preset_override: None,
+            pending_multi_segments: None,
+        };
+        let local_job = Job {
+            meeting_id: m4_local.id,
+            transcribe: false,
+            post_correct: false,
+            summarize: true,
+            summary_follows_setting: false,
+            user_initiated: true,
+            resumed: false,
+            preset_override: Some(ProcessingPreset::Lightweight),
+            pending_multi_segments: None,
+        };
+
+        {
+            let mut q = pipeline.inner.queue.lock();
+            q.push_back(remote_job(m1.id));
+            q.push_back(remote_job(m2.id));
+            q.push_back(remote_job(m3.id));
+            q.push_back(remote_job(m1.id));
+            q.push_back(local_job);
+        }
+
+        let serial_settings = lokalbot_core::Settings {
+            parallel_remote_api_jobs: false,
+            ..remote_settings.clone()
+        };
+        let serial = pipeline.inner.take_dispatchable(&serial_settings);
+        assert_eq!(serial.len(), 1);
+        assert_eq!(serial[0].0.meeting_id, m1.id);
+        assert!(!serial[0].1);
+
+        {
+            pipeline.inner.active.lock().clear();
+            *pipeline.inner.slots.lock() = SlotState::default();
+            pipeline.inner.queue.lock().push_front(serial[0].0.clone());
+        }
+
+        let dispatched = pipeline.inner.take_dispatchable(&remote_settings);
+        assert_eq!(dispatched.len(), 3);
+        let dispatched_ids: Vec<(Uuid, bool)> = dispatched
+            .iter()
+            .map(|(j, remote, _)| (j.meeting_id, *remote))
+            .collect();
+        assert_eq!(
+            dispatched_ids,
+            vec![(m1.id, true), (m2.id, true), (m4_local.id, false)]
+        );
+        let remaining: Vec<Uuid> = pipeline
+            .inner
+            .queue
+            .lock()
+            .iter()
+            .map(|j| j.meeting_id)
+            .collect();
+        assert_eq!(remaining, vec![m3.id, m1.id]);
+    }
+
+    #[test]
+    fn asymmetric_multi_stt_defaults_auto_language_to_turkish() {
+        let auto_settings = lokalbot_core::Settings {
+            transcription_language: "auto".into(),
+            ..Default::default()
+        };
+        let preset_auto = apply_preset_override(&auto_settings, ProcessingPreset::AsymmetricMultiStt);
+        assert_eq!(preset_auto.transcription_language, "tr");
+
+        let empty_settings = lokalbot_core::Settings {
+            transcription_language: " ".into(),
+            ..Default::default()
+        };
+        let preset_empty =
+            apply_preset_override(&empty_settings, ProcessingPreset::AsymmetricMultiStt);
+        assert_eq!(preset_empty.transcription_language, "tr");
+
+        let en_settings = lokalbot_core::Settings {
+            transcription_language: "en".into(),
+            ..Default::default()
+        };
+        let preset_en = apply_preset_override(&en_settings, ProcessingPreset::AsymmetricMultiStt);
+        assert_eq!(preset_en.transcription_language, "en");
+
+        let multi_auto = lokalbot_core::Settings {
+            transcription_mode: lokalbot_core::TranscriptionMode::AsymmetricMultiStt,
+            transcription_language: "auto".into(),
+            ..Default::default()
+        };
+        let cfg = crate::speech::MultiSttConfig::from_settings(&multi_auto);
+        assert_eq!(
+            effective_transcription_language(&multi_auto, Some(&cfg)).as_deref(),
+            Some("tr")
+        );
+        assert_eq!(
+            effective_transcription_language(&multi_auto, None),
+            None
+        );
+    }
+
+    #[test]
+    fn cancel_queued_job_removes_persisted_job_and_emits_none_stage() {
+        let (_dir, library) = library();
+        let meeting = finished_recording(&library, "Queued cancel");
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let shared = Shared::for_tests(library.clone(), lokalbot_core::Settings::default(), move |ev| {
+            if let EngineEvent::Processing { meeting_id, stage } = ev {
+                recorded.lock().push((meeting_id, stage));
+            }
+        });
+        shared.capture_active.store(true, Ordering::Relaxed);
+        let models = crate::models::Models::new(shared.clone());
+        let pipeline = Pipeline::start(shared.clone(), models);
+        pipeline.stop();
+        std::thread::sleep(IDLE_WAKE * 2);
+
+        assert!(pipeline.enqueue(meeting.id, true, false, true));
+        assert!(pipeline.is_processing(meeting.id));
+        assert!(library.job(meeting.id).unwrap().is_some());
+
+        assert!(pipeline.cancel(meeting.id));
+        assert!(!pipeline.is_processing(meeting.id));
+        assert!(library.job(meeting.id).unwrap().is_none());
+        assert!(!shared.pipeline_busy.load(Ordering::Relaxed));
+        assert!(!pipeline.cancel(meeting.id));
+
+        let stages = events.lock();
+        assert_eq!(stages.last(), Some(&(meeting.id, None)));
+    }
+
+    #[test]
+    fn cancel_active_job_signals_token_and_unwinds_without_failure() {
+        let (_dir, library) = library();
+        let meeting = finished_recording(&library, "Active cancel");
+        let existing_transcript = Transcript {
+            segments: vec![lokalbot_core::Segment {
+                start: 0.0,
+                end: 1.0,
+                speaker: "Speaker 1".into(),
+                text: "Original transcript".into(),
+                confidence: None,
+                timing_precision: None,
+                attribution: None,
+            }],
+            engine: "test".into(),
+            ..Default::default()
+        };
+        library
+            .save_new_transcript(&meeting, &existing_transcript)
+            .unwrap();
+        library.save_summary(&meeting, "Original summary").unwrap();
+
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let shared = Shared::for_tests(
+            library.clone(),
+            lokalbot_core::Settings {
+                auto_transcribe: false,
+                auto_summarize: false,
+                ..Default::default()
+            },
+            move |ev| {
+                if let EngineEvent::Processing { meeting_id, stage } = ev {
+                    recorded.lock().push((meeting_id, stage));
+                }
+            },
+        );
+        shared.capture_active.store(true, Ordering::Relaxed);
+        let models = crate::models::Models::new(shared.clone());
+        let pipeline = Pipeline::start(shared.clone(), models);
+
+        library.enqueue_job(meeting.id, true, true, true).unwrap();
+        let job = Job {
+            meeting_id: meeting.id,
+            transcribe: true,
+            post_correct: false,
+            summarize: true,
+            summary_follows_setting: false,
+            user_initiated: true,
+            resumed: false,
+            preset_override: None,
+            pending_multi_segments: None,
+        };
+        let cancel_token = Arc::new(AtomicBool::new(false));
+        pipeline.inner.active.lock().insert(meeting.id);
+        pipeline
+            .inner
+            .cancel_tokens
+            .lock()
+            .insert(meeting.id, cancel_token.clone());
+        pipeline.inner.slots.lock().local_busy = true;
+
+        let inner = pipeline.inner.clone();
+        let token_for_worker = cancel_token.clone();
+        let handle = std::thread::spawn(move || {
+            inner.execute_job(job, false, token_for_worker);
+        });
+
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(pipeline.cancel(meeting.id));
+        assert!(cancel_token.load(Ordering::SeqCst));
+        assert!(library.job(meeting.id).unwrap().is_none());
+
+        handle.join().unwrap();
+        pipeline.stop();
+
+        let stages = events.lock();
+        assert_eq!(stages.last(), Some(&(meeting.id, None)));
+        assert!(!stages
+            .iter()
+            .any(|(id, stage)| *id == meeting.id && matches!(stage, Some(Stage::Failed(_)))));
+        assert_eq!(
+            library.transcript(&meeting).unwrap().unwrap().segments[0].text,
+            "Original transcript"
+        );
+        assert_eq!(
+            library.summary(&meeting).unwrap().as_deref(),
+            Some("Original summary")
+        );
     }
 }

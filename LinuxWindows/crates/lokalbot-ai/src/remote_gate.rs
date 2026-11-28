@@ -190,13 +190,13 @@ pub struct Wait<'a> {
 
 #[derive(Default)]
 struct State {
+    limits: Limits,
     queues: HashMap<String, RequestQueue>,
     admitted: HashSet<u64>,
     next_id: u64,
 }
 
 pub struct Gate {
-    limits: Limits,
     started: Instant,
     state: Mutex<State>,
     changed: Condvar,
@@ -235,14 +235,40 @@ pub fn shared() -> &'static Gate {
     GATE.get_or_init(|| Gate::new(Limits::default(), std::thread::sleep))
 }
 
+pub fn configure_pipeline_concurrency(parallel_enabled: bool, parallel_limit: usize) {
+    let limits = if parallel_enabled {
+        Limits {
+            maximum_concurrent: parallel_limit.max(1),
+            maximum_background: 1,
+        }
+    } else {
+        Limits::default()
+    };
+    shared().set_limits(limits);
+}
+
 impl Gate {
     fn new(limits: Limits, pause: fn(Duration)) -> Self {
         Self {
-            limits,
             started: Instant::now(),
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                limits,
+                ..State::default()
+            }),
             changed: Condvar::new(),
             pause,
+        }
+    }
+
+    pub fn set_limits(&self, limits: Limits) {
+        let mut state = self.state.lock();
+        state.limits = limits;
+        for queue in state.queues.values_mut() {
+            queue.limits = limits;
+        }
+        let origins: Vec<String> = state.queues.keys().cloned().collect();
+        for origin in origins {
+            self.pump(&mut state, &origin);
         }
     }
 
@@ -274,7 +300,7 @@ impl Gate {
         let mut state = self.state.lock();
         let id = state.next_id;
         state.next_id += 1;
-        let limits = self.limits;
+        let limits = state.limits;
         state
             .queues
             .entry(origin.to_string())
@@ -669,5 +695,36 @@ mod tests {
         });
         assert_eq!(result.unwrap(), "done");
         assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+
+    #[test]
+    fn increasing_limits_admits_waiting_pipeline_requests_immediately() {
+        let gate = Arc::new(gate());
+        let first = gate
+            .acquire("o", Priority::Pipeline, Wait::default())
+            .unwrap();
+        let second = gate
+            .acquire("o", Priority::Pipeline, Wait::default())
+            .unwrap();
+        let third_waiter = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                let ticket = gate
+                    .acquire("o", Priority::Pipeline, Wait::default())
+                    .unwrap();
+                drop(ticket);
+            })
+        };
+        while gate.snapshot("o") != (2, 1) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        gate.set_limits(Limits {
+            maximum_concurrent: 4,
+            maximum_background: 1,
+        });
+        third_waiter.join().unwrap();
+        assert_eq!(gate.snapshot("o"), (2, 0));
+        drop(second);
+        drop(first);
     }
 }

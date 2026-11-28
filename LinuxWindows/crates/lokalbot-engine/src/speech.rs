@@ -131,7 +131,8 @@ impl MultiSttConfig {
             }
         };
         let language = Some(settings.transcription_language.trim().to_string())
-            .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"));
+            .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"))
+            .or_else(|| enabled.then(|| "tr".to_string()));
         Self {
             enabled,
             primary: slot(&settings.transcription_models.primary, WHISPER_TURBO_MODEL),
@@ -181,6 +182,7 @@ pub struct SpeechCache {
     urgent: AtomicUsize,
     dictation_terms: Mutex<Option<(String, Vec<String>)>>,
     voice_loaded: AtomicBool,
+    background_transcriber: Mutex<Option<Arc<Transcriber>>>,
 }
 
 struct Loaded {
@@ -273,6 +275,39 @@ impl SpeechCache {
         result
     }
 
+    pub(crate) fn with_in_background_cancellable<T>(
+        &self,
+        shared: &Shared,
+        model_id: &str,
+        cancel: &Arc<AtomicBool>,
+        f: impl FnOnce(&Transcriber) -> Result<T>,
+    ) -> Result<T> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(lokalbot_speech::SpeechError::Cancelled.into());
+        }
+        let transcriber = self.transcriber(shared, model_id)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(lokalbot_speech::SpeechError::Cancelled.into());
+        }
+        struct ActiveGuard<'a>(&'a Mutex<Option<Arc<Transcriber>>>);
+        impl Drop for ActiveGuard<'_> {
+            fn drop(&mut self) {
+                *self.0.lock() = None;
+            }
+        }
+        *self.background_transcriber.lock() = Some(transcriber.clone());
+        let _guard = ActiveGuard(&self.background_transcriber);
+        let result = f(&transcriber);
+        self.used(&transcriber);
+        result
+    }
+
+    pub fn cancel_background(&self) {
+        if let Some(transcriber) = self.background_transcriber.lock().clone() {
+            transcriber.cancel();
+        }
+    }
+
     pub fn unload(&self) {
         let mut loaded = self.loaded.lock();
         while loaded
@@ -301,35 +336,47 @@ impl SpeechCache {
         runner.transcribe_meeting_multi(mic, system, options, progress)
     }
 
-    pub(crate) fn run_multi_stt_with_shared(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_multi_stt_with_shared_cancellable(
         &self,
         shared: &Shared,
         config: &MultiSttConfig,
         mic: Option<&Path>,
         system: Option<&Path>,
         options: &TranscribeOptions,
+        cancel: &Arc<AtomicBool>,
         progress: &mut dyn FnMut(MultiSttProgress),
     ) -> Result<MultiSttResult> {
+        self.stand_aside_cancellable(cancel)?;
+        self.unload();
+        let runner = MultiSttRunner::new(shared.library.paths().clone(), config.to_speech_config())
+            .with_cancel(cancel.clone());
         let mut wrapped = |event: MultiSttProgress| {
             if matches!(event, MultiSttProgress::Transcribing { .. }) {
-                self.stand_aside();
+                let _ = self.stand_aside_cancellable(cancel);
             }
             progress(event);
         };
-        self.run_multi_stt(
-            shared.library.paths(),
-            config,
-            mic,
-            system,
-            options,
-            &mut wrapped,
-        )
+        runner.transcribe_meeting_multi(mic, system, options, &mut wrapped)
     }
 
     pub fn stand_aside(&self) {
         while self.urgent.load(Ordering::SeqCst) > 0 {
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn stand_aside_cancellable(&self, cancel: &AtomicBool) -> Result<()> {
+        while self.urgent.load(Ordering::SeqCst) > 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(lokalbot_speech::SpeechError::Cancelled.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(lokalbot_speech::SpeechError::Cancelled.into());
+        }
+        Ok(())
     }
 
     fn transcriber(&self, shared: &Shared, model_id: &str) -> Result<Arc<Transcriber>> {
@@ -645,6 +692,48 @@ mod tests {
             "transcription".into(),
             serde_json::json!({ "mode": "asymmetric_multi_stt" }),
         );
-        assert!(MultiSttConfig::from_settings(&legacy).enabled);
+        let legacy_cfg = MultiSttConfig::from_settings(&legacy);
+        assert!(legacy_cfg.enabled);
+        assert_eq!(legacy_cfg.language.as_deref(), Some("tr"));
+
+        let auto_multi = Settings {
+            transcription_mode:
+                lokalbot_core::config_profile::TranscriptionMode::AsymmetricMultiStt,
+            transcription_language: "auto".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            MultiSttConfig::from_settings(&auto_multi).language.as_deref(),
+            Some("tr")
+        );
+
+        let empty_multi = Settings {
+            transcription_mode:
+                lokalbot_core::config_profile::TranscriptionMode::AsymmetricMultiStt,
+            transcription_language: "".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            MultiSttConfig::from_settings(&empty_multi).language.as_deref(),
+            Some("tr")
+        );
+
+        let explicit_en = Settings {
+            transcription_mode:
+                lokalbot_core::config_profile::TranscriptionMode::AsymmetricMultiStt,
+            transcription_language: "en".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            MultiSttConfig::from_settings(&explicit_en).language.as_deref(),
+            Some("en")
+        );
+
+        let single_auto = Settings {
+            transcription_mode: lokalbot_core::config_profile::TranscriptionMode::Single,
+            transcription_language: "auto".into(),
+            ..Default::default()
+        };
+        assert_eq!(MultiSttConfig::from_settings(&single_auto).language, None);
     }
 }

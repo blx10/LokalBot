@@ -100,6 +100,7 @@ pub(crate) struct Shared {
     pub dreams: dreaming::Dreams,
     pub digest_invalidated: Mutex<std::collections::HashSet<chrono::NaiveDate>>,
     pub pipeline_busy: AtomicBool,
+    pub(crate) pipeline: Mutex<Option<pipeline::Pipeline>>,
     pub retention: Mutex<RetentionStatus>,
     pub companion: companion::Companion,
     pub files: Mutex<Option<files::FileSearch>>,
@@ -115,6 +116,10 @@ impl Shared {
         emit: Box<dyn Fn(EngineEvent) + Send + Sync>,
     ) -> Arc<Self> {
         runtime.set_local_server_disabled(post_correction::local_llama_server_disabled(&settings));
+        lokalbot_ai::remote_gate::configure_pipeline_concurrency(
+            settings.parallel_remote_api_jobs,
+            settings.effective_parallel_remote_api_job_limit(),
+        );
         Arc::new(Shared {
             library,
             settings: RwLock::new(settings),
@@ -142,6 +147,7 @@ impl Shared {
             dreams: dreaming::Dreams::default(),
             digest_invalidated: Default::default(),
             pipeline_busy: AtomicBool::new(false),
+            pipeline: Mutex::new(None),
             retention: Mutex::new(RetentionStatus::default()),
             companion: companion::Companion::default(),
             files: Mutex::new(None),
@@ -391,6 +397,11 @@ impl Engine {
     pub fn completed_models(&self) -> Vec<CompletedModelRun> {
         self.shared.active_models.completed()
     }
+
+    pub fn cancel_processing(&self, meeting_id: uuid::Uuid) -> bool {
+        let pipeline = self.shared.pipeline.lock().clone();
+        pipeline.is_some_and(|p| p.cancel(meeting_id))
+    }
 }
 
 impl Drop for Engine {
@@ -445,6 +456,7 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
     let models = models::Models::new(shared.clone());
     models.finish_runtime_update();
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
+    *shared.pipeline.lock() = Some(pipeline.clone());
     let recording =
         recording::Recording::new(shared.clone(), pipeline.clone()).with_commands(commands.clone());
     let ask = ask::AskWorker::new(shared.clone(), models.clone());
@@ -690,6 +702,10 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                 let dictation_learning = settings.learns_from_dictation();
                 let dictation_learning_changed =
                     before.learns_from_dictation() != dictation_learning;
+                let parallel_changed = before.parallel_remote_api_jobs
+                    != settings.parallel_remote_api_jobs
+                    || before.parallel_remote_api_job_limit
+                        != settings.parallel_remote_api_job_limit;
                 shared
                     .runtime
                     .set_backend_preference(&settings.llama_backend);
@@ -701,7 +717,14 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                 );
                 lokalbot_ai::download_source::set_source(settings.model_download_source);
                 lokalbot_ai::catalog::set_custom(&settings.custom_built_in_models);
+                lokalbot_ai::remote_gate::configure_pipeline_concurrency(
+                    settings.parallel_remote_api_jobs,
+                    settings.effective_parallel_remote_api_job_limit(),
+                );
                 *shared.settings.write() = *settings;
+                if parallel_changed {
+                    pipeline.settings_changed();
+                }
                 file_search.settings_changed(&shared.settings());
                 screen_vectors.conditions_changed();
                 model_checks.settings_changed();

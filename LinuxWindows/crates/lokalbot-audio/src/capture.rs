@@ -254,9 +254,20 @@ where
     if channels <= 1 {
         return data.iter().map(|s| f32::from_sample_(*s)).collect();
     }
-    let scale = 1.0 / channels as f32;
+    let mut active = vec![false; channels];
+    for frame in data.chunks_exact(channels) {
+        for (slot, sample) in active.iter_mut().zip(frame) {
+            if !*slot && f32::from_sample_(*sample) != 0.0 {
+                *slot = true;
+            }
+        }
+    }
+    let active_count = active.into_iter().filter(|&on| on).count();
+    let scale = 1.0 / active_count.max(1) as f32;
     data.chunks_exact(channels)
-        .map(|frame| frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() * scale)
+        .map(|frame| {
+            (frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() * scale).clamp(-1.0, 1.0)
+        })
         .collect()
 }
 
@@ -288,5 +299,13 @@ mod tests {
         assert_eq!(mix_to_mono(&stereo, 2), vec![0.0, 0.5]);
         let ints = [i16::MAX, i16::MAX];
         assert!((mix_to_mono(&ints, 1)[0] - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mixes_single_active_channel_without_halving() {
+        let single_active = [0.6f32, 0.0, -0.4, 0.0];
+        assert_eq!(mix_to_mono(&single_active, 2), vec![0.6, -0.4]);
+        let all_silent = [0.0f32, 0.0, 0.0, 0.0];
+        assert_eq!(mix_to_mono(&all_silent, 2), vec![0.0, 0.0]);
     }
 }
