@@ -26,11 +26,20 @@ pub struct ActiveModelRun {
     pub elapsed_seconds: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelRunStatus {
+    #[default]
+    Completed,
+    Fallback,
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompletedModelRun {
     pub kind: String,
     pub model: String,
     pub detail: Option<String>,
+    pub status: ModelRunStatus,
     pub started_at: DateTime<Local>,
     pub finished_at: DateTime<Local>,
     pub elapsed_seconds: f64,
@@ -43,6 +52,7 @@ struct ActiveEntry {
     kind: String,
     model: String,
     detail: Option<String>,
+    status: ModelRunStatus,
     started_at: DateTime<Local>,
     started_instant: Instant,
 }
@@ -67,6 +77,7 @@ impl ActiveModels {
             kind: kind.into(),
             model: model.into(),
             detail,
+            status: ModelRunStatus::Completed,
             started_at: Local::now(),
             started_instant: Instant::now(),
         };
@@ -91,6 +102,16 @@ impl ActiveModels {
         }
     }
 
+    pub fn mark_status(&self, id: u64, status: ModelRunStatus, detail: Option<String>) {
+        let mut entries = self.entries.lock();
+        if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+            entry.status = status;
+            if detail.is_some() {
+                entry.detail = detail;
+            }
+        }
+    }
+
     pub fn finish(&self, id: u64) {
         let removed = {
             let mut entries = self.entries.lock();
@@ -105,6 +126,7 @@ impl ActiveModels {
                 kind: entry.kind,
                 model: entry.model,
                 detail: entry.detail,
+                status: entry.status,
                 started_at: entry.started_at,
                 finished_at: Local::now(),
                 elapsed_seconds: entry.started_instant.elapsed().as_secs_f64(),
@@ -171,6 +193,11 @@ impl<'a> ModelRunGuard<'a> {
     pub(crate) fn update_detail(&self, detail: Option<String>) {
         self.tracker
             .update_detail(self.id.load(Ordering::Relaxed), detail);
+    }
+
+    pub(crate) fn mark_status(&self, status: ModelRunStatus, detail: Option<String>) {
+        self.tracker
+            .mark_status(self.id.load(Ordering::Relaxed), status, detail);
     }
 
     pub(crate) fn transition(

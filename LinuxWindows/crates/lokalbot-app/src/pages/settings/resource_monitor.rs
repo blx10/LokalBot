@@ -281,16 +281,23 @@ impl SettingsPage {
             ));
         }
         for run in &snapshot.completed_runs {
+            let status_label = match run.status {
+                lokalbot_engine::ModelRunStatus::Completed => "Completed",
+                lokalbot_engine::ModelRunStatus::Fallback => "Fallback",
+                lokalbot_engine::ModelRunStatus::Failed => "Failed",
+            };
             let timing = match &run.detail {
                 Some(detail) if !detail.is_empty() => format!(
-                    "{} → {} · {} · {}",
+                    "{} · {} → {} · {} · {}",
+                    status_label,
                     run.started_at.format("%H:%M:%S"),
                     run.finished_at.format("%H:%M:%S"),
                     lokalbot_core::time::timer(run.elapsed_seconds),
                     detail
                 ),
                 _ => format!(
-                    "{} → {} · {}",
+                    "{} · {} → {} · {}",
+                    status_label,
                     run.started_at.format("%H:%M:%S"),
                     run.finished_at.format("%H:%M:%S"),
                     lokalbot_core::time::timer(run.elapsed_seconds),
