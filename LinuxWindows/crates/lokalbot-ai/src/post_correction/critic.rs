@@ -123,13 +123,27 @@ pub(crate) fn run_batch(
                 response_format_fallback: call.response_format_fallback,
                 error: None,
             },
-            Err(err) => CriticModelResult {
-                model: model.to_string(),
-                candidates: Vec::new(),
-                used_line_diff_fallback: false,
-                response_format_fallback: call.response_format_fallback,
-                error: Some(corrector.redact(&format!("{err:#}"))),
-            },
+            Err(err) => {
+                let single_line: String = call
+                    .text
+                    .chars()
+                    .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                    .take(200)
+                    .collect();
+                let preview = corrector.redact(single_line.trim());
+                let detail = if preview.is_empty() {
+                    format!("{err:#} (empty reply)")
+                } else {
+                    format!("{err:#} (reply preview: {preview})")
+                };
+                CriticModelResult {
+                    model: model.to_string(),
+                    candidates: Vec::new(),
+                    used_line_diff_fallback: false,
+                    response_format_fallback: call.response_format_fallback,
+                    error: Some(detail),
+                }
+            }
         },
         Err(err) => CriticModelResult {
             model: model.to_string(),
