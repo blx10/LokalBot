@@ -35,8 +35,25 @@ pub(crate) fn resolve_openai_api_key_with(
     settings: &lokalbot_core::Settings,
     keyring_lookup: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    resolve_openai_api_key_with_fallbacks(settings, keyring_lookup, post_correction_api_key)
+}
+
+pub(crate) fn resolve_openai_api_key_with_fallbacks(
+    settings: &lokalbot_core::Settings,
+    keyring_lookup: impl FnOnce() -> Option<String>,
+    pc_keyring_lookup: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     let config_key = crate::post_correction::think_api_key(settings);
-    lokalbot_ai::think::resolve_api_key(config_key.as_deref(), keyring_lookup())
+    if let Some(found) = lokalbot_ai::think::resolve_api_key(config_key.as_deref(), keyring_lookup())
+    {
+        return Some(found);
+    }
+    let think_base = settings.openai_base_url.trim().trim_end_matches('/');
+    let pc_base = settings.post_correction_base_url.trim().trim_end_matches('/');
+    if !think_base.is_empty() && think_base.eq_ignore_ascii_case(pc_base) {
+        return resolve_post_correction_api_key_with(settings, pc_keyring_lookup, || None);
+    }
+    None
 }
 
 const POST_CORRECTION: &str = "post-correction-api-key";
@@ -390,6 +407,26 @@ mod tests {
         );
         assert_eq!(
             resolve_post_correction_api_key_with(&settings, || None, || None),
+            None
+        );
+    }
+
+    #[test]
+    fn openai_api_key_falls_back_to_post_correction_key_for_same_origin() {
+        let mut settings = lokalbot_core::Settings {
+            openai_base_url: "https://ai-gateway.example.local/v1/".into(),
+            post_correction_base_url: "https://ai-gateway.example.local/v1".into(),
+            post_correction_api_key: "sk-shared-gateway".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_openai_api_key_with_fallbacks(&settings, || None, || None).as_deref(),
+            Some("sk-shared-gateway")
+        );
+
+        settings.post_correction_base_url = "https://other-gateway.example.local/v1".into();
+        assert_eq!(
+            resolve_openai_api_key_with_fallbacks(&settings, || None, || None),
             None
         );
     }
