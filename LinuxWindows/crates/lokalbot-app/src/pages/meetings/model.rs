@@ -42,6 +42,7 @@ pub struct MeetingDoc {
     pub previous_questions: Vec<String>,
     pub has_previous_projection: bool,
     pub speakers: Vec<super::presentation::Speaker>,
+    pub ignored_speakers: Vec<super::presentation::Speaker>,
     pub speech: HashMap<String, f64>,
     pub stored_names: HashMap<String, String>,
     pub suggestions: Vec<lokalbot_core::calendar::SpeakerSuggestion>,
@@ -454,7 +455,11 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
     let post_correction_audit_exists = folder
         .join(lokalbot_engine::post_correction::AUDIT_FILE_NAME)
         .is_file();
-    let header_speakers = super::presentation::speakers(transcript.as_ref(), &speakers);
+    let ignored_state = lokalbot_core::ignored_speakers::load(&folder);
+    let (header_speakers, ignored_speakers) = split_ignored_speakers(
+        super::presentation::speakers(transcript.as_ref(), &speakers),
+        &ignored_state,
+    );
     let speech = super::presentation::speech_seconds(transcript.as_ref());
     let stored_names =
         super::presentation::stored_speaker_names(transcript.as_ref(), &header_speakers);
@@ -494,6 +499,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         previous_questions,
         has_previous_projection,
         speakers: header_speakers,
+        ignored_speakers,
         speech,
         stored_names,
         suggestions,
@@ -866,6 +872,19 @@ pub fn transcript_text(doc: &MeetingDoc) -> String {
     lokalbot_core::text::redact(&raw)
 }
 
+pub fn split_ignored_speakers(
+    speakers: Vec<super::presentation::Speaker>,
+    ignored: &lokalbot_core::ignored_speakers::IgnoredSpeakers,
+) -> (
+    Vec<super::presentation::Speaker>,
+    Vec<super::presentation::Speaker>,
+) {
+    let (ignored_list, visible): (Vec<_>, Vec<_>) = speakers
+        .into_iter()
+        .partition(|speaker| ignored.contains(&speaker.key));
+    (visible, ignored_list)
+}
+
 pub(super) fn deletable(ids: Vec<uuid::Uuid>, recording: Option<uuid::Uuid>) -> Vec<uuid::Uuid> {
     ids.into_iter()
         .filter(|id| Some(*id) != recording)
@@ -958,5 +977,65 @@ mod tests {
         assert!(!text.contains("778899"));
         assert!(!text.contains("gw_transcript_secret"));
         assert!(text.contains("[REDACTED_KEY]"));
+    }
+
+    #[test]
+    fn ignored_speakers_are_hidden_from_header_and_unnamed_count() {
+        use lokalbot_core::model::{
+            AttributionMethod, AttributionSource, Segment, SpeakerAttribution, SpeakerIdentity,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let library = Library::open(lokalbot_core::LibraryPaths::new(tmp.path())).unwrap();
+        let meeting = library
+            .create_meeting("Sync", "Zoom", lokalbot_core::time::now_seconds())
+            .unwrap();
+        let transcript = Transcript {
+            segments: vec![
+                Segment {
+                    start: 0.0,
+                    end: 4.0,
+                    speaker: "them 1".into(),
+                    text: "First speaker".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: Some(SpeakerAttribution {
+                        source: AttributionSource::System,
+                        identity: SpeakerIdentity::Other,
+                        method: AttributionMethod::Diarization,
+                    }),
+                },
+                Segment {
+                    start: 4.0,
+                    end: 8.0,
+                    speaker: "them 2".into(),
+                    text: "Overlapping noise".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: Some(SpeakerAttribution {
+                        source: AttributionSource::System,
+                        identity: SpeakerIdentity::Other,
+                        method: AttributionMethod::Diarization,
+                    }),
+                },
+            ],
+            engine: "test".into(),
+            ..Default::default()
+        };
+        library.save_transcript(&meeting, &transcript).unwrap();
+        let folder = library.meeting_dir(&meeting);
+        lokalbot_core::ignored_speakers::set_ignored(&folder, "them 2", true).unwrap();
+
+        let doc = load(&library, meeting.clone());
+        assert_eq!(doc.speakers.len(), 1);
+        assert_eq!(doc.speakers[0].key, "them 1");
+        assert_eq!(doc.unnamed().count(), 1);
+        assert_eq!(doc.ignored_speakers.len(), 1);
+        assert_eq!(doc.ignored_speakers[0].key, "them 2");
+
+        lokalbot_core::ignored_speakers::set_ignored(&folder, "them 2", false).unwrap();
+        let restored = load(&library, meeting);
+        assert_eq!(restored.speakers.len(), 2);
+        assert!(restored.ignored_speakers.is_empty());
+        assert_eq!(restored.unnamed().count(), 2);
     }
 }

@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use crate::i18n::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
-    px,
+    App, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use lokalbot_engine::{GenerationMetric, ResourceSampler, ResourceSnapshot};
 
@@ -15,6 +17,7 @@ use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::settings_row;
 
 const POLL: Duration = Duration::from_secs(2);
+const MAX_JOB_TITLE_CHARS: usize = 36;
 
 #[derive(Default)]
 pub struct ResourceMonitor {
@@ -50,6 +53,36 @@ fn generation_summary(metric: &GenerationMetric) -> String {
         metric.approx_tokens,
         metric.tokens_per_second()
     )
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = text.char_indices();
+    let Some((cutoff, _)) = chars.nth(max_chars - 1) else {
+        return text.to_string();
+    };
+    if chars.next().is_none() {
+        return text.to_string();
+    }
+    let prefix = text[..cutoff].trim_end();
+    format!("{prefix}…")
+}
+
+fn format_job_detail(detail: &str) -> (String, Option<SharedString>) {
+    let trimmed = detail.trim();
+    let formatted = if let Some((head, tail)) = trimmed.split_once(" · ") {
+        format!(
+            "{} · {}",
+            truncate_chars(head.trim(), MAX_JOB_TITLE_CHARS),
+            tail
+        )
+    } else {
+        truncate_chars(trimmed, MAX_JOB_TITLE_CHARS)
+    };
+    let tooltip = (formatted != trimmed).then(|| SharedString::from(trimmed.to_string()));
+    (formatted, tooltip)
 }
 
 fn model_memory_summary(snapshot: &ResourceSnapshot) -> String {
@@ -260,52 +293,97 @@ impl SettingsPage {
                     .child(lokalbot_i18n::tr("Jobs")),
             );
         }
-        for run in &snapshot.active_runs {
-            let timing = match &run.detail {
-                Some(detail) if !detail.is_empty() => format!(
-                    "Running · {} · {} · {}",
-                    run.started_at.format("%H:%M:%S"),
-                    lokalbot_core::time::timer(run.elapsed_seconds),
-                    detail
-                ),
-                _ => format!(
-                    "Running · {} · {}",
-                    run.started_at.format("%H:%M:%S"),
-                    lokalbot_core::time::timer(run.elapsed_seconds),
+        let job_row = |id: ElementId,
+                       title: SharedString,
+                       value: String,
+                       tooltip: Option<SharedString>,
+                       cx: &App| {
+            h_flex()
+                .id(id)
+                .gap(px(12.))
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ty::BODY)
+                        .text_color(cx.lb().text)
+                        .child(title),
+                )
+                .child(settings_row::help(value, cx))
+                .when_some(tooltip, |this, tip| {
+                    this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+        };
+        for (index, run) in snapshot.active_runs.iter().enumerate() {
+            let (timing, tooltip) = match &run.detail {
+                Some(detail) if !detail.trim().is_empty() => {
+                    let (compact, full) = format_job_detail(detail);
+                    (
+                        format!(
+                            "Running · {} · {} · {}",
+                            run.started_at.format("%H:%M:%S"),
+                            lokalbot_core::time::timer(run.elapsed_seconds),
+                            compact
+                        ),
+                        full,
+                    )
+                }
+                _ => (
+                    format!(
+                        "Running · {} · {}",
+                        run.started_at.format("%H:%M:%S"),
+                        lokalbot_core::time::timer(run.elapsed_seconds),
+                    ),
+                    None,
                 ),
             };
-            column = column.child(generation_row(
+            column = column.child(job_row(
+                ("resource-monitor-active-job", index).into(),
                 format!("{} · {}", run.kind, run.model).into(),
                 timing,
+                tooltip,
                 cx,
             ));
         }
-        for run in &snapshot.completed_runs {
+        for (index, run) in snapshot.completed_runs.iter().enumerate() {
             let status_label = match run.status {
                 lokalbot_engine::ModelRunStatus::Completed => "Completed",
                 lokalbot_engine::ModelRunStatus::Fallback => "Fallback",
                 lokalbot_engine::ModelRunStatus::Failed => "Failed",
             };
-            let timing = match &run.detail {
-                Some(detail) if !detail.is_empty() => format!(
-                    "{} · {} → {} · {} · {}",
-                    status_label,
-                    run.started_at.format("%H:%M:%S"),
-                    run.finished_at.format("%H:%M:%S"),
-                    lokalbot_core::time::timer(run.elapsed_seconds),
-                    detail
-                ),
-                _ => format!(
-                    "{} · {} → {} · {}",
-                    status_label,
-                    run.started_at.format("%H:%M:%S"),
-                    run.finished_at.format("%H:%M:%S"),
-                    lokalbot_core::time::timer(run.elapsed_seconds),
+            let (timing, tooltip) = match &run.detail {
+                Some(detail) if !detail.trim().is_empty() => {
+                    let (compact, full) = format_job_detail(detail);
+                    (
+                        format!(
+                            "{} · {} → {} · {} · {}",
+                            status_label,
+                            run.started_at.format("%H:%M:%S"),
+                            run.finished_at.format("%H:%M:%S"),
+                            lokalbot_core::time::timer(run.elapsed_seconds),
+                            compact
+                        ),
+                        full,
+                    )
+                }
+                _ => (
+                    format!(
+                        "{} · {} → {} · {}",
+                        status_label,
+                        run.started_at.format("%H:%M:%S"),
+                        run.finished_at.format("%H:%M:%S"),
+                        lokalbot_core::time::timer(run.elapsed_seconds),
+                    ),
+                    None,
                 ),
             };
-            column = column.child(generation_row(
+            column = column.child(job_row(
+                ("resource-monitor-completed-job", index).into(),
                 format!("{} · {}", run.kind, run.model).into(),
                 timing,
+                tooltip,
                 cx,
             ));
         }
@@ -378,5 +456,39 @@ mod tests {
         assert_eq!(model_memory_summary(&snapshot), "200 MB");
         snapshot.models.push(model(None));
         assert_eq!(model_memory_summary(&snapshot), "≈200 MB");
+    }
+
+    #[test]
+    fn truncate_chars_handles_unicode_and_boundaries() {
+        assert_eq!(truncate_chars("", 10), "");
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("abc", 3), "abc");
+        assert_eq!(truncate_chars("abcd", 3), "ab…");
+        assert_eq!(truncate_chars("ab cdef", 4), "ab…");
+        assert_eq!(
+            truncate_chars("Çağrı Değerlendirme Şubesi Özeti", 12),
+            "Çağrı Değer…"
+        );
+        assert_eq!(truncate_chars("Öğe", 3), "Öğe");
+        assert_eq!(truncate_chars("Öğeler", 3), "Öğ…");
+    }
+
+    #[test]
+    fn job_detail_truncates_long_meeting_titles_and_preserves_status() {
+        let short = "Weekly Sync · Detecting speech";
+        assert_eq!(format_job_detail(short), (short.to_string(), None));
+
+        let long_turkish = "Haftalık Ürün Yol Haritası ve Müşteri Geri Bildirimi Değerlendirme Toplantısı · Pass 1/2 · 45%";
+        let (formatted, tooltip) = format_job_detail(long_turkish);
+        assert!(formatted.ends_with("… · Pass 1/2 · 45%"));
+        let title_part = formatted.split_once(" · ").unwrap().0;
+        assert!(title_part.chars().count() <= MAX_JOB_TITLE_CHARS);
+        assert_eq!(tooltip.as_deref(), Some(long_turkish));
+
+        let standalone = "Çok Uzun Tek Parçalı Toplantı Başlığı Örneği Değerlendirme Notları";
+        let (formatted_standalone, tooltip_standalone) = format_job_detail(standalone);
+        assert!(formatted_standalone.ends_with('…'));
+        assert!(formatted_standalone.chars().count() <= MAX_JOB_TITLE_CHARS);
+        assert_eq!(tooltip_standalone.as_deref(), Some(standalone));
     }
 }

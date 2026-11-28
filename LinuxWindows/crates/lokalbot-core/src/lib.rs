@@ -24,6 +24,7 @@ pub mod generated_file;
 pub mod github_star;
 pub mod health;
 pub mod ids;
+pub mod ignored_speakers;
 pub mod import;
 pub mod jobs;
 pub mod library;

@@ -43,6 +43,7 @@ pub(crate) struct NamingSheet {
     busy: bool,
     notice: Option<String>,
     error: Option<SharedString>,
+    scroll: gpui_kit::ScrollHandle,
     page: WeakEntity<MeetingsPage>,
 }
 
@@ -96,6 +97,7 @@ impl NamingSheet {
             busy: false,
             notice: doc.speaker_notice.clone(),
             error: None,
+            scroll: gpui_kit::ScrollHandle::new(),
             page,
         });
         window.open_dialog(cx, move |dialog, _, _| {
@@ -131,8 +133,10 @@ impl NamingSheet {
                         ))
                     });
                     let speaker_key = speaker.to_string();
-                    cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
-                        match event {
+                    cx.subscribe_in(
+                        &input,
+                        window,
+                        move |this, input, event: &InputEvent, window, cx| match event {
                             InputEvent::Change => {
                                 let typed = input.read(cx).value().to_string();
                                 let key_match = SpeakerSuggestion::name_key(&typed);
@@ -140,8 +144,7 @@ impl NamingSheet {
                                     s != &speaker_key
                                         || this.remembered_people.iter().any(|p| {
                                             p.id == *pid
-                                                && SpeakerSuggestion::name_key(&p.name)
-                                                    == key_match
+                                                && SpeakerSuggestion::name_key(&p.name) == key_match
                                         })
                                 });
                                 this.refresh_ad(&speaker_key, &typed, window, cx);
@@ -149,16 +152,27 @@ impl NamingSheet {
                             }
                             InputEvent::PressEnter { .. } => this.save(window, cx),
                             _ => {}
-                        }
-                    })
+                        },
+                    )
                     .detach();
                     self.typed.insert(speaker.to_string(), input.clone());
                     input
                 }
             };
             input.update(cx, |input, cx| input.focus(window, cx));
+            self.scroll_voice_into_view(speaker);
         }
         cx.notify();
+    }
+
+    fn scroll_voice_into_view(&self, speaker: &str) {
+        if let Some(ix) = self.voices.iter().position(|voice| voice.key == speaker) {
+            if ix + 1 == self.voices.len() && self.known.is_empty() {
+                self.scroll.scroll_to_bottom();
+            } else {
+                self.scroll.scroll_to_item(ix);
+            }
+        }
     }
 
     fn play(&mut self, start: f64, cx: &mut Context<Self>) {
@@ -210,8 +224,11 @@ impl NamingSheet {
                     for choice in choices {
                         let speaker = choice.speaker.clone();
                         let choice_name = choice.name;
-                        let mut decision =
-                            Choice::new(&speaker, Some(choice_name.clone()), DecisionAction::Assign);
+                        let mut decision = Choice::new(
+                            &speaker,
+                            Some(choice_name.clone()),
+                            DecisionAction::Assign,
+                        );
                         decision.calendar_identity_id = choice.calendar_identity_id;
                         if current.can_confirm_speaker(&speaker) {
                             decision.profile_id = choice.profile_id;
@@ -324,8 +341,7 @@ impl NamingSheet {
                     .recognized_name
                     .as_ref()
                     .filter(|rec| {
-                        SpeakerSuggestion::name_key(rec)
-                            == SpeakerSuggestion::name_key(&found.name)
+                        SpeakerSuggestion::name_key(rec) == SpeakerSuggestion::name_key(&found.name)
                     })
                     .map(|rec| {
                         let mut pick =
@@ -439,10 +455,13 @@ impl NamingSheet {
             .into_any_element(),
         );
         h_flex()
+            .flex_none()
             .w_full()
             .items_start()
             .gap(px(12.))
             .py(px(12.))
+            .border_b_1()
+            .border_color(lb.separator)
             .child(
                 div()
                     .id(("naming-play", ix))
@@ -515,20 +534,17 @@ impl NamingSheet {
                         |this, input| {
                             let query = input.read(cx).value().to_string();
                             let matches = self.matching_profiles(&query);
-                            let ad_matches = self
-                                .ad_results
-                                .get(&voice.key)
-                                .cloned()
-                                .unwrap_or_default();
+                            let ad_matches =
+                                self.ad_results.get(&voice.key).cloned().unwrap_or_default();
                             let speaker_key = voice.key.clone();
                             this.child(
                                 v_flex()
                                     .gap(px(6.))
                                     .child(div().max_w(px(280.)).child(Input::new(&input).small()))
                                     .when(!matches.is_empty(), |col| {
-                                        col.child(
-                                            h_flex().flex_wrap().gap(px(6.)).children(
-                                                matches.into_iter().enumerate().map(|(m_ix, person)| {
+                                        col.child(h_flex().flex_wrap().gap(px(6.)).children(
+                                            matches.into_iter().enumerate().map(
+                                                |(m_ix, person)| {
                                                     let selected = self
                                                         .draft
                                                         .typed_profile_ids
@@ -544,25 +560,31 @@ impl NamingSheet {
                                                         selected,
                                                         cx,
                                                     )
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.ad_selected.remove(&speaker_for_click);
-                                                        this.draft.typed_profile_ids.insert(
-                                                            speaker_for_click.clone(),
-                                                            person_id,
-                                                        );
-                                                        input_for_click.update(cx, |state, cx| {
-                                                            state.set_value(
-                                                                person_name.clone(),
-                                                                window,
-                                                                cx,
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.ad_selected
+                                                                .remove(&speaker_for_click);
+                                                            this.draft.typed_profile_ids.insert(
+                                                                speaker_for_click.clone(),
+                                                                person_id,
                                                             );
-                                                        });
-                                                        cx.notify();
-                                                    }))
+                                                            input_for_click.update(
+                                                                cx,
+                                                                |state, cx| {
+                                                                    state.set_value(
+                                                                        person_name.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    ))
                                                     .into_any_element()
-                                                }),
+                                                },
                                             ),
-                                        )
+                                        ))
                                     })
                                     .when(!ad_matches.is_empty(), |col| {
                                         let speaker_for_ad = speaker_key.clone();
@@ -573,53 +595,74 @@ impl NamingSheet {
                                                     div()
                                                         .text_size(ty::CAPTION)
                                                         .text_color(lb.text_secondary)
-                                                        .child(lokalbot_i18n::tr("Active Directory")),
+                                                        .child(lokalbot_i18n::tr(
+                                                            "Active Directory",
+                                                        )),
                                                 )
                                                 .child(
-                                                    h_flex().flex_wrap().gap(px(6.)).children(
-                                                        ad_matches.into_iter().enumerate().map(
-                                                            |(a_ix, person)| {
-                                                                let selected = self
-                                                                    .ad_selected
-                                                                    .get(&speaker_for_ad)
-                                                                    == Some(&person);
-                                                                let speaker_for_click =
-                                                                    speaker_for_ad.clone();
-                                                                let input_for_click = input.clone();
-                                                                let chosen = person.clone();
-                                                                let label = match &person.user_principal_name {
-                                                                    Some(upn) => format!("{} ({upn})", person.display_name),
-                                                                    None => person.display_name.clone(),
-                                                                };
-                                                                name_chip(
-                                                                    format!("naming-ad-{ix}-{a_ix}").into(),
-                                                                    label,
-                                                                    selected,
-                                                                    cx,
-                                                                )
-                                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                                    this.draft.typed_profile_ids.remove(&speaker_for_click);
-                                                                    this.ad_selected.insert(
-                                                                        speaker_for_click.clone(),
-                                                                        chosen.clone(),
-                                                                    );
-                                                                    this.ad_queries.insert(
-                                                                        speaker_for_click.clone(),
-                                                                        chosen.display_name.clone(),
-                                                                    );
-                                                                    input_for_click.update(cx, |state, cx| {
-                                                                        state.set_value(
-                                                                            chosen.display_name.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                    cx.notify();
-                                                                }))
-                                                                .into_any_element()
-                                                            },
-                                                        ),
-                                                    ),
+                                                    div()
+                                                        .id(("naming-ad-list", ix))
+                                                        .max_h(px(140.))
+                                                        .overflow_y_scroll()
+                                                        .child(h_flex().flex_wrap().gap(px(6.)).children(
+                                                            ad_matches.into_iter().enumerate().map(
+                                                                |(a_ix, person)| {
+                                                                    let selected = self
+                                                                        .ad_selected
+                                                                        .get(&speaker_for_ad)
+                                                                        == Some(&person);
+                                                                    let speaker_for_click =
+                                                                        speaker_for_ad.clone();
+                                                                    let input_for_click = input.clone();
+                                                                    let chosen = person.clone();
+                                                                    let label = match &person
+                                                                        .user_principal_name
+                                                                    {
+                                                                        Some(upn) => format!(
+                                                                            "{} ({upn})",
+                                                                            person.display_name
+                                                                        ),
+                                                                        None => person.display_name.clone(),
+                                                                    };
+                                                                    name_chip(
+                                                                        format!("naming-ad-{ix}-{a_ix}")
+                                                                            .into(),
+                                                                        label,
+                                                                        selected,
+                                                                        cx,
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.draft
+                                                                                .typed_profile_ids
+                                                                                .remove(&speaker_for_click);
+                                                                            this.ad_selected.insert(
+                                                                                speaker_for_click.clone(),
+                                                                                chosen.clone(),
+                                                                            );
+                                                                            this.ad_queries.insert(
+                                                                                speaker_for_click.clone(),
+                                                                                chosen.display_name.clone(),
+                                                                            );
+                                                                            input_for_click.update(
+                                                                                cx,
+                                                                                |state, cx| {
+                                                                                    state.set_value(
+                                                                                        chosen
+                                                                                            .display_name
+                                                                                            .clone(),
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .into_any_element()
+                                                                },
+                                                            ),
+                                                        )),
                                                 ),
                                         )
                                     }),
@@ -658,7 +701,7 @@ impl NamingSheet {
         let expected = query.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(180))
+                .timer(std::time::Duration::from_millis(300))
                 .await;
             let found = cx
                 .background_spawn(async move {
@@ -667,7 +710,11 @@ impl NamingSheet {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.ad_queries.get(&expected_speaker) == Some(&expected) {
-                    this.ad_results.insert(expected_speaker, found);
+                    let has_results = !found.is_empty();
+                    this.ad_results.insert(expected_speaker.clone(), found);
+                    if has_results {
+                        this.scroll_voice_into_view(&expected_speaker);
+                    }
                     cx.notify();
                 }
             });
@@ -727,11 +774,14 @@ impl NamingSheet {
         let lb = cx.lb().clone();
         let key = known.key.clone();
         h_flex()
+            .flex_none()
             .w_full()
             .gap(px(7.))
             .items_center()
             .pl(px(26. + 12.))
             .py(px(12.))
+            .border_b_1()
+            .border_color(lb.separator)
             .child(ui::status_dot(
                 super::speaker_color(known.color, cx),
                 px(7.),
@@ -808,19 +858,18 @@ fn name_chip(
 }
 
 impl Render for NamingSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
         let voices = self.voices.clone();
         let known = self.known.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, voice) in voices.iter().enumerate() {
             rows.push(self.voice_row(ix, voice, cx));
-            rows.push(ui::divider(cx).into_any_element());
         }
         for (ix, speaker) in known.iter().enumerate() {
             rows.push(self.known_row(ix, speaker, cx));
-            rows.push(ui::divider(cx).into_any_element());
         }
+        let list_max_h = (window.viewport_size().height - px(250.)).clamp(px(220.), px(460.));
         let can_save = !self.choices(cx).is_empty() && !self.busy;
         let footer_note: SharedString = self
             .error
@@ -855,10 +904,20 @@ impl Render for NamingSheet {
             )
             .child(
                 div()
-                    .id("meeting-naming-list")
-                    .max_h(px(420.))
-                    .overflow_y_scrollbar()
-                    .child(v_flex().w_full().children(rows)),
+                    .relative()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("meeting-naming-list")
+                            .w_full()
+                            .max_h(list_max_h)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pr(px(12.))
+                            .pb(px(16.))
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
             .child(
                 h_flex()

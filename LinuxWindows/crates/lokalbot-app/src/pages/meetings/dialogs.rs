@@ -4,11 +4,13 @@ use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use lokalbot_core::{ActionCorrection, Meeting, Transcript};
 use uuid::Uuid;
@@ -473,6 +475,8 @@ pub(crate) struct NameSpeakerSheet {
     ad_query: String,
     ad_selected: Option<lokalbot_platform::directory::AdPerson>,
     ad_task: Option<gpui_kit::Task<()>>,
+    ignored: bool,
+    scroll: gpui_kit::ScrollHandle,
     pub(super) busy: bool,
     pub(super) page: gpui_kit::WeakEntity<super::MeetingsPage>,
 }
@@ -497,6 +501,8 @@ impl NameSpeakerSheet {
             .get(&speaker.key)
             .cloned()
             .unwrap_or_default();
+        let folder = data.read(cx).library.meeting_dir(&meeting);
+        let ignored = lokalbot_core::ignored_speakers::load(&folder).contains(&speaker.key);
         let sheet = cx.new(|cx| {
             let name = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -547,6 +553,8 @@ impl NameSpeakerSheet {
                 ad_query: String::new(),
                 ad_selected: None,
                 ad_task: None,
+                ignored,
+                scroll: gpui_kit::ScrollHandle::new(),
                 busy: false,
                 page,
             }
@@ -659,6 +667,40 @@ impl NameSpeakerSheet {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_ignored(&mut self, ignored: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let folder = self.data.read(cx).library.meeting_dir(&self.meeting);
+        let speaker_key = self.speaker.key.clone();
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    lokalbot_core::ignored_speakers::set_ignored(&folder, &speaker_key, ignored)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.ignored = ignored;
+                        data.update(cx, |data, cx| data.mark_library_changed(cx));
+                        window.close_dialog(cx);
+                    }
+                    Err(err) => {
+                        this.error = Some(format!("{err:#}").into());
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
@@ -979,21 +1021,30 @@ impl NameSpeakerSheet {
                         .text_color(lb.text)
                         .child(lokalbot_i18n::tr("Active Directory")),
                 )
-                .child(row)
+                .child(
+                    div()
+                        .id("speaker-ad-list")
+                        .max_h(px(140.))
+                        .overflow_y_scroll()
+                        .child(row),
+                )
                 .into_any_element(),
         )
     }
 }
 
 impl Render for NameSpeakerSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
         let typed = self.name.read(cx).value().to_string();
         let voice_matches = self.voice_matches();
         let remembered = self.filtered_remembered_profiles(&voice_matches, &typed);
-        v_flex()
+        let body_max_h = (window.viewport_size().height - px(240.)).clamp(px(240.), px(520.));
+        let body = v_flex()
+            .flex_none()
+            .w_full()
             .gap(px(14.))
-            .child(div().text_size(ty::QUESTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph(lokalbot_i18n::tr("Name Speaker"))))
+            .pb(px(8.))
             .child(match &self.speaker.sample {
                 Some((start, text)) => v_flex()
                     .gap(px(4.))
@@ -1022,9 +1073,9 @@ impl Render for NameSpeakerSheet {
                     .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(crate::ui::text::paragraph(lokalbot_i18n::tr("Name"))))
                     .child(Input::new(&self.name)),
             )
+            .children(self.render_ad_results(cx))
             .children(self.render_voice_matches(&voice_matches, cx))
             .children(self.render_remembered_profiles(&remembered, cx))
-            .children(self.render_ad_results(cx))
             .children(self.suggestions.render(&typed, cx))
             .child(self.render_identity_review(cx))
             .child(
@@ -1045,7 +1096,26 @@ impl Render for NameSpeakerSheet {
             })
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_size(ty::SECONDARY).text_color(lb.attention_text).child(error))
-            })
+            });
+        v_flex()
+            .gap(px(12.))
+            .child(div().text_size(ty::QUESTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph(lokalbot_i18n::tr("Name Speaker"))))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("name-speaker-body")
+                            .w_full()
+                            .max_h(body_max_h)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pr(px(12.))
+                            .child(body),
+                    )
+                    .vertical_scrollbar(&self.scroll),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1053,14 +1123,29 @@ impl Render for NameSpeakerSheet {
                         Button::new("speaker-unidentified")
                             .ghost()
                             .label(lokalbot_i18n::tr("Leave Unidentified"))
+                            .disabled(self.busy)
                             .on_click(cx.listener(|this, _, window, cx| this.save(None, window, cx))),
+                    )
+                    .child(
+                        Button::new("speaker-ignore")
+                            .ghost()
+                            .label(if self.ignored {
+                                lokalbot_i18n::tr("Restore")
+                            } else {
+                                lokalbot_i18n::tr("Ignore")
+                            })
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let next = !this.ignored;
+                                this.set_ignored(next, window, cx);
+                            })),
                     )
                     .child(div().flex_1())
                     .child(crate::ui::controls::bordered("speaker-cancel", lokalbot_i18n::tr("Cancel")).on_click(|_, window, cx| {
                         window.close_dialog(cx);
                     }))
                     .child(
-                        Button::new("speaker-save").primary().label(lokalbot_i18n::tr("Save")).on_click(cx.listener(|this, _, window, cx| {
+                        Button::new("speaker-save").primary().label(lokalbot_i18n::tr("Save")).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| {
                             let name = this.name.read(cx).value().to_string();
                             this.save(Some(name), window, cx)
                         })),

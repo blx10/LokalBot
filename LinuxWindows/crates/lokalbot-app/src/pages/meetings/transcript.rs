@@ -6,9 +6,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
-    list, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Window, div, list, px,
 };
 
 use super::MeetingsPage;
@@ -455,11 +455,8 @@ impl MeetingsPage {
                             .build(window, cx)
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if needs_name {
-                                this.open_naming_sheet(window, cx);
-                            } else {
-                                this.open_name_speaker_key(&key, window, cx);
-                            }
+                            cx.stop_propagation();
+                            this.open_name_speaker_key(&key, window, cx);
                         })),
                 )
         });
@@ -489,14 +486,7 @@ impl MeetingsPage {
                 move |window, cx| {
                     Tooltip::new(lokalbot_i18n::mac("Play from %@", &[&stamp])).build(window, cx)
                 }
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.focus_at = Some(start);
-                if this.player.is_some() {
-                    this.play_from(start, cx);
-                }
-                cx.notify();
-            }));
+            });
 
         v_flex()
             .w_full()
@@ -512,7 +502,12 @@ impl MeetingsPage {
                     .py(px(3.))
                     .px(px(layout::LINE_INSET))
                     .rounded(px(6.))
+                    .cursor_pointer()
                     .when(is_current, |this| this.bg(lb.accent_fill.opacity(0.14)))
+                    .when(!is_current, |this| this.hover(|s| s.bg(lb.hover)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.activate_transcript_row(start, event.click_count(), cx);
+                    }))
                     .child(time)
                     .child(
                         div()
