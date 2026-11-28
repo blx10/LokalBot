@@ -452,6 +452,61 @@ impl MeetingsPage {
         }
         root = root.child(panel_surface(cx).p(px(16.)).child(steps_col));
 
+        let mut ignored_col = v_flex().gap(px(8.)).child(
+            div()
+                .text_size(ty::BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(lb.text)
+                .child(lokalbot_i18n::tr("Ignored speakers")),
+        );
+        if doc.ignored_speakers.is_empty() {
+            ignored_col = ignored_col.child(
+                div()
+                    .text_size(ty::CAPTION)
+                    .text_color(lb.text_tertiary)
+                    .child(lokalbot_i18n::tr("No ignored speakers for this meeting.")),
+            );
+        } else {
+            for (ix, speaker) in doc.ignored_speakers.iter().enumerate() {
+                let key = speaker.key.clone();
+                ignored_col = ignored_col.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(lb.separator)
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(ui::status_dot(
+                                    super::speaker_color(speaker.color, cx),
+                                    px(7.),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(ty::BODY)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(lb.text)
+                                        .child(speaker.name.clone()),
+                                ),
+                        )
+                        .child(
+                            Button::new(("restore-ignored-speaker", ix))
+                                .label(lokalbot_i18n::tr("Restore"))
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.restore_ignored_speaker(key.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        root = root.child(panel_surface(cx).p(px(16.)).child(ignored_col));
+
         let mut history_col = v_flex().gap(px(8.)).child(
             div()
                 .text_size(ty::BODY)
@@ -2501,6 +2556,24 @@ impl MeetingsPage {
             window,
             cx,
         );
+    }
+
+    fn restore_ignored_speaker(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let folder = doc.folder.clone();
+        let data = self.data.clone();
+        cx.spawn(async move |_, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    lokalbot_core::ignored_speakers::set_ignored(&folder, &key, false)
+                })
+                .await;
+            data.update(cx, |data, cx| match result {
+                Ok(_) => data.mark_library_changed(cx),
+                Err(err) => data.show_error(format!("{err:#}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub(super) fn find_text(

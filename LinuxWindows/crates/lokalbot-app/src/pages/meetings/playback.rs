@@ -167,15 +167,32 @@ impl MeetingsPage {
                     .as_ref()
                     .map_or(0.0, |d| d.meeting.duration_seconds());
                 let (start, end, raw) = self.active_bounds(fallback);
-                let clamped = seconds.clamp(start, end);
-                self.playhead = if raw > 0.0 {
-                    (clamped / raw).clamp(0., 1.) as f32
-                } else {
-                    0.
-                };
+                let (_, playhead) = clamped_playhead(seconds, start, end, raw);
+                self.playhead = playhead;
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn activate_transcript_row(
+        &mut self,
+        start: f64,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_at = Some(start);
+        match transcript_click_action(click_count) {
+            TranscriptClickAction::Seek => {
+                self.seek_to_time(start, cx);
+            }
+            TranscriptClickAction::Play => {
+                if self.player.is_some() {
+                    self.play_from(start, cx);
+                } else {
+                    self.seek_to_time(start, cx);
+                }
+            }
+        }
     }
 
     pub(super) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
@@ -482,6 +499,20 @@ impl MeetingsPage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TranscriptClickAction {
+    Seek,
+    Play,
+}
+
+pub(super) fn transcript_click_action(click_count: usize) -> TranscriptClickAction {
+    if click_count >= 2 {
+        TranscriptClickAction::Play
+    } else {
+        TranscriptClickAction::Seek
+    }
+}
+
 pub(super) fn clamped_playhead(seconds: f64, start: f64, end: f64, raw: f64) -> (f64, f32) {
     let lo = start.min(end);
     let hi = start.max(end);
@@ -500,7 +531,7 @@ pub(super) fn clamped_playhead(seconds: f64, start: f64, end: f64, raw: f64) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::clamped_playhead;
+    use super::{TranscriptClickAction, clamped_playhead, transcript_click_action};
 
     #[test]
     fn clamped_playhead_clamps_to_active_bounds_and_normalizes_against_raw() {
@@ -513,5 +544,13 @@ mod tests {
         assert_eq!(nan_target, 10.0);
         assert!((nan_head - (10.0f32 / 60.0)).abs() < 1e-6);
         assert_eq!(clamped_playhead(5.0, 0.0, 0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn transcript_click_action_seeks_on_single_and_plays_on_double_click() {
+        assert_eq!(transcript_click_action(0), TranscriptClickAction::Seek);
+        assert_eq!(transcript_click_action(1), TranscriptClickAction::Seek);
+        assert_eq!(transcript_click_action(2), TranscriptClickAction::Play);
+        assert_eq!(transcript_click_action(3), TranscriptClickAction::Play);
     }
 }
