@@ -3,7 +3,7 @@ pub mod judge;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -393,6 +393,14 @@ impl PostCorrector {
     }
 
     pub fn correct(&self, segments: &[MultiSttSegment]) -> Result<PostCorrectionOutput> {
+        self.correct_with_progress(segments, |_, _| {})
+    }
+
+    pub fn correct_with_progress(
+        &self,
+        segments: &[MultiSttSegment],
+        on_progress: impl Fn(usize, usize) + Sync,
+    ) -> Result<PostCorrectionOutput> {
         if segments.is_empty() {
             return Ok(PostCorrectionOutput {
                 segments: Vec::new(),
@@ -421,6 +429,8 @@ impl PostCorrector {
         let cursor = Mutex::new(0usize);
         let critic_failures: Mutex<HashMap<String, usize>> = Mutex::new(HashMap::new());
         let aborted = AtomicBool::new(false);
+        let completed_batches = AtomicUsize::new(0);
+        let succeeded_batches = AtomicUsize::new(0);
         let workers = self.config.effective_concurrency().min(batch_count);
 
         std::thread::scope(|scope| {
@@ -442,10 +452,37 @@ impl PostCorrector {
                         let (start, end) = ranges[idx];
                         let outcome =
                             self.process_batch(segments, start, end, &critic_failures);
-                        if outcome.is_err() {
-                            aborted.store(true, Ordering::Release);
+                        match outcome {
+                            Ok(batch_out) => {
+                                succeeded_batches.fetch_add(1, Ordering::Relaxed);
+                                results.lock()[idx] = Some(Ok(batch_out));
+                                let done = completed_batches.fetch_add(1, Ordering::AcqRel) + 1;
+                                on_progress(done, batch_count);
+                            }
+                            Err(err) => {
+                                if is_fatal_batch_error(&err) {
+                                    aborted.store(true, Ordering::Release);
+                                    results.lock()[idx] = Some(Err(err));
+                                } else {
+                                    let redacted_err = self.redact(&format!("{err:#}"));
+                                    let warn_msg = format!(
+                                        "post-correction batch {}/{} failed; keeping raw segments: {}",
+                                        idx + 1,
+                                        batch_count,
+                                        redacted_err
+                                    );
+                                    log::warn!("{warn_msg}");
+                                    let fallback = fallback_batch_output(
+                                        &segments[start..end],
+                                        warn_msg,
+                                    );
+                                    results.lock()[idx] = Some(Ok(fallback));
+                                    let done =
+                                        completed_batches.fetch_add(1, Ordering::AcqRel) + 1;
+                                    on_progress(done, batch_count);
+                                }
+                            }
                         }
-                        results.lock()[idx] = Some(outcome);
                     }
                 });
             }
@@ -472,6 +509,13 @@ impl PostCorrector {
             ordered_texts.extend(batch_outcome.texts);
             audit_segments.extend(batch_outcome.audit_segments);
             warnings.extend(batch_outcome.warnings);
+        }
+        if succeeded_batches.load(Ordering::Relaxed) == 0 && !ranges.is_empty() {
+            let reason = warnings
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "all post-correction batches failed".into());
+            return Err(anyhow::anyhow!(reason));
         }
 
         Ok(PostCorrectionOutput {
@@ -627,6 +671,53 @@ struct BatchOutput {
     texts: Vec<String>,
     audit_segments: Vec<SegmentAudit>,
     warnings: Vec<String>,
+}
+
+fn is_fatal_batch_error(err: &anyhow::Error) -> bool {
+    if let Some(ai) = ai_error(err) {
+        return matches!(
+            ai,
+            AiError::HttpStatus {
+                code: 401 | 403,
+                ..
+            } | AiError::NoModel
+                | AiError::Unavailable(_)
+                | AiError::ConsentRequired(_)
+        );
+    }
+    let text = format!("{err:#}");
+    text.contains("HTTP 401")
+        || text.contains("HTTP 403")
+        || text.contains("Authentication Error")
+}
+
+fn fallback_batch_output(batch: &[MultiSttSegment], warning: String) -> BatchOutput {
+    let mut out_segments = Vec::with_capacity(batch.len());
+    let mut out_texts = Vec::with_capacity(batch.len());
+    let mut audit_segments = Vec::with_capacity(batch.len());
+    for seg in batch {
+        out_segments.push(seg.clone());
+        out_texts.push(seg.primary_text.clone());
+        audit_segments.push(SegmentAudit {
+            segment_id: seg.segment_id,
+            start: seg.start,
+            end: seg.end,
+            speaker: seg.speaker.clone(),
+            primary_text: seg.primary_text.clone(),
+            tr_backup_text: seg.tr_backup_text.clone(),
+            fast_helper_text: seg.fast_helper_text.clone(),
+            critic_candidates: Vec::new(),
+            final_text: seg.primary_text.clone(),
+            changed: false,
+            judge_fallback: true,
+        });
+    }
+    BatchOutput {
+        segments: out_segments,
+        texts: out_texts,
+        audit_segments,
+        warnings: vec![warning],
+    }
 }
 
 #[cfg(test)]
@@ -1228,5 +1319,51 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("skipping it for remaining batches"))
         );
+    }
+
+    #[test]
+    fn transient_batch_failure_falls_back_without_aborting_other_batches() {
+        let progress_calls = Arc::new(Mutex::new(Vec::new()));
+        let progress_ref = Arc::clone(&progress_calls);
+        let server = StubServer::start(|req| {
+            let body = req.json();
+            let prompt = body["messages"][1]["content"].as_str().unwrap_or("");
+            if prompt.contains("Target segments:\n[Seg 1]") {
+                Reply::Text(500, "temporary upstream error".into())
+            } else {
+                chat_ok(r#"{"segments":[{"segment_id":2,"text":"fixed seg 2"}]}"#)
+            }
+        });
+        let mut cfg = config_for(server.url("/v1"));
+        cfg.support_critic_models.clear();
+        cfg.segments_per_batch = 1;
+        cfg.max_concurrent_batches = 1;
+
+        let out = PostCorrector::new(cfg, Vec::new())
+            .unwrap()
+            .correct_with_progress(&sample_segments(2), move |done, total| {
+                progress_ref.lock().push((done, total));
+            })
+            .unwrap();
+        assert_eq!(out.texts, ["segment 0 primary text", "fixed seg 2"]);
+        assert!(out.audit.segments[0].judge_fallback);
+        assert!(!out.audit.segments[1].judge_fallback);
+        assert_eq!(out.audit.warnings.len(), 1);
+        assert_eq!(*progress_calls.lock(), vec![(1, 2), (2, 2)]);
+    }
+
+    #[test]
+    fn fatal_401_aborts_post_correction() {
+        let server = StubServer::start(|_| Reply::Text(401, "Authentication Error".into()));
+        let mut cfg = config_for(server.url("/v1"));
+        cfg.support_critic_models.clear();
+        cfg.segments_per_batch = 1;
+        cfg.max_concurrent_batches = 1;
+
+        let err = PostCorrector::new(cfg, Vec::new())
+            .unwrap()
+            .correct(&sample_segments(2))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("401"));
     }
 }

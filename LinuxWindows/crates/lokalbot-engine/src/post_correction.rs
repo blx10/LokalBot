@@ -10,6 +10,14 @@ use lokalbot_core::{Library, Meeting, Settings, Transcript};
 
 pub const AUDIT_FILE_NAME: &str = "asr-post-correction-audit.json";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostCorrectionSummary {
+    pub refined_segments: usize,
+    pub total_segments: usize,
+    pub fallback_segments: usize,
+    pub warnings: Vec<String>,
+}
+
 fn non_empty_str(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
@@ -384,6 +392,30 @@ pub fn correct_transcript_with_runtime(
     segments: &[MultiSttSegment],
     on_start: &mut dyn FnMut(),
 ) -> Result<(Transcript, bool)> {
+    let (out, summary) = correct_transcript_with_progress(
+        meeting,
+        library,
+        settings,
+        runtime,
+        transcript,
+        segments,
+        on_start,
+        &|_, _| {},
+    )?;
+    Ok((out, summary.is_some()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn correct_transcript_with_progress(
+    meeting: &Meeting,
+    library: &Library,
+    settings: &Settings,
+    runtime: Option<&lokalbot_ai::RuntimeManager>,
+    transcript: Transcript,
+    segments: &[MultiSttSegment],
+    on_start: &mut dyn FnMut(),
+    on_progress: &(dyn Fn(usize, usize) + Sync),
+) -> Result<(Transcript, Option<PostCorrectionSummary>)> {
     correct_transcript_with_keyring_and_runtime(
         meeting,
         library,
@@ -393,6 +425,7 @@ pub fn correct_transcript_with_runtime(
         segments,
         crate::secrets::post_correction_api_key().or_else(crate::secrets::openai_api_key),
         on_start,
+        on_progress,
     )
 }
 
@@ -406,7 +439,7 @@ pub(crate) fn correct_transcript_with_keyring(
     keyring_fallback: Option<String>,
     on_start: &mut dyn FnMut(),
 ) -> Result<(Transcript, bool)> {
-    correct_transcript_with_keyring_and_runtime(
+    let (out, summary) = correct_transcript_with_keyring_and_runtime(
         meeting,
         library,
         settings,
@@ -415,7 +448,9 @@ pub(crate) fn correct_transcript_with_keyring(
         segments,
         keyring_fallback,
         on_start,
-    )
+        &|_, _| {},
+    )?;
+    Ok((out, summary.is_some()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -428,12 +463,13 @@ pub(crate) fn correct_transcript_with_keyring_and_runtime(
     segments: &[MultiSttSegment],
     keyring_fallback: Option<String>,
     on_start: &mut dyn FnMut(),
-) -> Result<(Transcript, bool)> {
+    on_progress: &(dyn Fn(usize, usize) + Sync),
+) -> Result<(Transcript, Option<PostCorrectionSummary>)> {
     let Some(config) = post_correction_config(settings) else {
-        return Ok((transcript, false));
+        return Ok((transcript, None));
     };
     if !config.enabled || transcript.segments.is_empty() || segments.is_empty() {
-        return Ok((transcript, false));
+        return Ok((transcript, None));
     }
     on_start();
     if !config.api_key.trim().is_empty() {
@@ -449,15 +485,29 @@ pub(crate) fn correct_transcript_with_keyring_and_runtime(
     if let Some(rt) = runtime {
         corrector = corrector.with_local_runtime(rt.clone(), settings.think_reasoning_level);
     }
-    let output: PostCorrectionOutput = corrector.correct(segments)?;
+    let output: PostCorrectionOutput = corrector.correct_with_progress(segments, on_progress)?;
     output.apply_to_transcript(&mut transcript)?;
+
+    let refined_segments = output.audit.segments.iter().filter(|s| s.changed).count();
+    let fallback_segments = output
+        .audit
+        .segments
+        .iter()
+        .filter(|s| s.judge_fallback)
+        .count();
+    let summary = PostCorrectionSummary {
+        refined_segments,
+        total_segments: output.audit.segments.len(),
+        fallback_segments,
+        warnings: output.audit.warnings.clone(),
+    };
 
     if save_audit_log(settings) {
         let audit_path = library.meeting_dir(meeting).join(AUDIT_FILE_NAME);
         lokalbot_core::library::write_json(&audit_path, &output.audit)?;
     }
 
-    Ok((transcript, true))
+    Ok((transcript, Some(summary)))
 }
 
 #[cfg(test)]
