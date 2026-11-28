@@ -66,8 +66,8 @@ pub use lokalbot_speech::{
 pub use models::SpeechRequirements;
 pub use recording::recover_unfinished_recordings;
 pub use resources::{
-    ActiveModelRun, CompletedModelRun, GenerationMetric, LoadedModel, ResourceSampler,
-    ResourceSnapshot,
+    ActiveModelRun, CompletedModelRun, GenerationMetric, LoadedModel, ModelRunStatus,
+    ResourceSampler, ResourceSnapshot,
 };
 pub use selection::{SelectionPhase, SelectionView};
 pub use speak::EXPORT_KEY as SPEECH_EXPORT_KEY;
@@ -587,6 +587,22 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                 summarize,
             } => {
                 pipeline.enqueue(meeting_id, transcribe, summarize, true);
+            }
+            Command::ReprocessMeeting {
+                meeting_id,
+                transcribe,
+                post_correct,
+                summarize,
+                preset,
+            } => {
+                pipeline.enqueue_reprocess(
+                    meeting_id,
+                    transcribe,
+                    post_correct,
+                    summarize,
+                    preset,
+                    true,
+                );
             }
             Command::RegenerateDigest(day) => digest.regenerate(day),
             Command::Ask {

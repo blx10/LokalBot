@@ -42,13 +42,14 @@ use crate::state::{AppData, AppEvent, AskRequest, MeetingTab, RecordingState};
 use crate::theme::metric;
 use crate::ui::{self, Ico, segmented_tabs};
 
-const TABS: [&str; 3] = ["Summary", "Transcript", "Notes"];
+const TABS: [&str; 4] = ["Summary", "Transcript", "Notes", "Log"];
 
 fn tab_index(tab: MeetingTab) -> usize {
     match tab {
         MeetingTab::Summary => 0,
         MeetingTab::Transcript => 1,
         MeetingTab::Notes => 2,
+        MeetingTab::Log => 3,
     }
 }
 
@@ -56,6 +57,7 @@ fn tab_at(index: usize) -> MeetingTab {
     match index {
         1 => MeetingTab::Transcript,
         2 => MeetingTab::Notes,
+        3 => MeetingTab::Log,
         _ => MeetingTab::Summary,
     }
 }
@@ -146,6 +148,7 @@ pub struct MeetingsPage {
     screen_thumbnails: Rc<std::cell::RefCell<std::collections::HashMap<i64, Option<ScreenImage>>>>,
     screen_thumbnails_for: Option<Uuid>,
     released_thumbnails: Vec<std::sync::Arc<gpui_kit::RenderImage>>,
+    reprocess_preset: lokalbot_core::processing_log::ProcessingPreset,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -252,6 +255,16 @@ impl MeetingsPage {
 
         let include_recap_attribution =
             recap::load_include_attribution(data.read(cx).library.paths().root());
+        let reprocess_preset = {
+            let settings = &data.read(cx).settings;
+            if settings.transcription_mode == lokalbot_core::TranscriptionMode::AsymmetricMultiStt {
+                lokalbot_core::processing_log::ProcessingPreset::AsymmetricMultiStt
+            } else if settings.built_in_model_id == lokalbot_ai::catalog::PRESETS[1].think {
+                lokalbot_core::processing_log::ProcessingPreset::Lightweight
+            } else {
+                lokalbot_core::processing_log::ProcessingPreset::Balanced
+            }
+        };
         let mut this = Self {
             data,
             list_focus: cx.focus_handle(),
@@ -328,6 +341,7 @@ impl MeetingsPage {
             screen_thumbnails: Default::default(),
             screen_thumbnails_for: None,
             released_thumbnails: Vec::new(),
+            reprocess_preset,
             _subscriptions: subscriptions,
         };
         this.on_data_changed(window, cx);

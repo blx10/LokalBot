@@ -52,6 +52,8 @@ pub struct MeetingDoc {
     pub recovery_needs_attention: bool,
     pub additional_audio: f64,
     pub screen: lokalbot_core::meeting_screen::MeetingScreenContext,
+    pub processing_log: lokalbot_core::processing_log::ProcessingLog,
+    pub post_correction_audit_exists: bool,
 }
 
 impl MeetingDoc {
@@ -448,6 +450,10 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
     let recovery_needs_attention = lokalbot_core::audio_files::recovery_needs_attention(&folder);
     let additional_audio = meeting.additional_saved_audio_duration();
     let screen = library.meeting_screen_context(&meeting);
+    let processing_log = lokalbot_core::processing_log::load(&folder);
+    let post_correction_audit_exists = folder
+        .join(lokalbot_engine::post_correction::AUDIT_FILE_NAME)
+        .is_file();
     let header_speakers = super::presentation::speakers(transcript.as_ref(), &speakers);
     let speech = super::presentation::speech_seconds(transcript.as_ref());
     let stored_names =
@@ -506,6 +512,8 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         recovery_needs_attention,
         additional_audio,
         screen,
+        processing_log,
+        post_correction_audit_exists,
         meeting,
         folder,
         transcript,

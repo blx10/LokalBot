@@ -34,6 +34,7 @@ pub mod model;
 pub mod paths;
 pub mod people;
 pub mod personal;
+pub mod processing_log;
 pub mod projects;
 pub mod remote_transcription;
 pub mod retention;
