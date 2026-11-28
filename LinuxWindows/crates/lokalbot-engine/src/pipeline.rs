@@ -8,9 +8,12 @@ use parking_lot::{Condvar, Mutex};
 use uuid::Uuid;
 
 use lokalbot_ai::remote_gate::Priority;
+use lokalbot_core::processing_log::{self, ProcessingPreset, ProcessingStepEntry, StepKind, StepStatus};
+use lokalbot_core::settings::SummarizerBackend;
 use lokalbot_core::{Meeting, Transcript};
 
 use crate::models::Models;
+use crate::resources::ModelRunStatus;
 use crate::{BackgroundItem, BackgroundKind, EngineEvent, Shared, Stage};
 
 #[derive(Clone)]
@@ -38,10 +41,12 @@ const IDLE_WAKE: Duration = if cfg!(test) {
 struct Job {
     meeting_id: Uuid,
     transcribe: bool,
+    post_correct: bool,
     summarize: bool,
     summary_follows_setting: bool,
     user_initiated: bool,
     resumed: bool,
+    preset_override: Option<ProcessingPreset>,
 }
 
 impl Job {
@@ -49,10 +54,12 @@ impl Job {
         Self {
             meeting_id: saved.meeting_id,
             transcribe: saved.transcribe && !saved.transcription_completed,
+            post_correct: false,
             summarize: saved.summarize,
             summary_follows_setting: saved.summary_follows_setting,
             user_initiated: false,
             resumed: true,
+            preset_override: None,
         }
     }
 
@@ -60,8 +67,16 @@ impl Job {
         self.summarize && (!self.summary_follows_setting || auto_summarize)
     }
 
-    fn merge(&mut self, transcribe: bool, summarize: bool, user_initiated: bool) {
+    fn merge(
+        &mut self,
+        transcribe: bool,
+        post_correct: bool,
+        summarize: bool,
+        preset_override: Option<ProcessingPreset>,
+        user_initiated: bool,
+    ) {
         self.transcribe |= transcribe;
+        self.post_correct |= post_correct;
         self.summarize = if user_initiated {
             summarize
         } else {
@@ -69,6 +84,9 @@ impl Job {
         };
         self.summary_follows_setting &= !user_initiated;
         self.user_initiated |= user_initiated;
+        if preset_override.is_some() {
+            self.preset_override = preset_override;
+        }
     }
 }
 
@@ -210,6 +228,44 @@ impl Pipeline {
         summarize: bool,
         user_initiated: bool,
     ) -> bool {
+        self.enqueue_with_options(
+            meeting_id,
+            transcribe,
+            false,
+            summarize,
+            None,
+            user_initiated,
+        )
+    }
+
+    pub fn enqueue_reprocess(
+        &self,
+        meeting_id: Uuid,
+        transcribe: bool,
+        post_correct: bool,
+        summarize: bool,
+        preset: Option<ProcessingPreset>,
+        user_initiated: bool,
+    ) -> bool {
+        self.enqueue_with_options(
+            meeting_id,
+            transcribe,
+            post_correct,
+            summarize,
+            preset,
+            user_initiated,
+        )
+    }
+
+    fn enqueue_with_options(
+        &self,
+        meeting_id: Uuid,
+        transcribe: bool,
+        post_correct: bool,
+        summarize: bool,
+        preset_override: Option<ProcessingPreset>,
+        user_initiated: bool,
+    ) -> bool {
         let shared = &self.inner.shared;
         if let Err(err) =
             shared
@@ -235,18 +291,32 @@ impl Pipeline {
         {
             let mut queue = self.inner.queue.lock();
             if let Some(existing) = queue.iter_mut().find(|job| job.meeting_id == meeting_id) {
-                existing.merge(transcribe, summarize, user_initiated);
+                existing.merge(
+                    transcribe,
+                    post_correct,
+                    summarize,
+                    preset_override,
+                    user_initiated,
+                );
             } else if let Some(mut parked) = parked {
-                parked.merge(transcribe, summarize, user_initiated);
+                parked.merge(
+                    transcribe,
+                    post_correct,
+                    summarize,
+                    preset_override,
+                    user_initiated,
+                );
                 queue.push_back(parked);
             } else {
                 queue.push_back(Job {
                     meeting_id,
                     transcribe,
+                    post_correct,
                     summarize,
                     summary_follows_setting: !user_initiated,
                     user_initiated,
                     resumed: false,
+                    preset_override,
                 });
             }
         }
@@ -459,6 +529,37 @@ impl Inner {
         Ok(recovered)
     }
 
+    fn append_step_log(
+        &self,
+        meeting: &Meeting,
+        step: StepKind,
+        status: StepStatus,
+        model: impl Into<String>,
+        preset: Option<ProcessingPreset>,
+        started_at: chrono::DateTime<chrono::Utc>,
+        elapsed_seconds: f64,
+        detail: Option<String>,
+        error: Option<String>,
+    ) {
+        let folder = self.shared.library.meeting_dir(meeting);
+        let entry = ProcessingStepEntry {
+            step,
+            status,
+            model: model.into(),
+            preset,
+            started_at: started_at.to_rfc3339(),
+            finished_at: chrono::Utc::now().to_rfc3339(),
+            elapsed_seconds,
+            detail,
+            error,
+        };
+        if let Err(err) = processing_log::append(&folder, entry) {
+            log::warn!("failed to write processing log for {}: {err:#}", meeting.id);
+        } else {
+            self.shared.emit(EngineEvent::LibraryChanged);
+        }
+    }
+
     fn process(&self, job: &Job) -> Result<Outcome> {
         let library = &self.shared.library;
         let Some(meeting) = library.meeting(job.meeting_id)? else {
@@ -468,18 +569,33 @@ impl Inner {
             return Ok(Outcome::Done);
         }
         self.yield_to_capture();
-        let settings = self.shared.settings();
+        let raw_settings = self.shared.settings();
+        let settings = match job.preset_override {
+            Some(preset) => apply_preset_override(&raw_settings, preset),
+            None => raw_settings,
+        };
 
         let has_transcript = library.transcript(&meeting)?.is_some();
         if job.transcribe || !has_transcript {
-            let multi_stt_cfg = self.models.multi_stt_config();
-            let requirements = self.models.meeting_requirements(false);
+            let multi_stt_cfg = {
+                let cfg = crate::speech::MultiSttConfig::from_settings(&settings);
+                cfg.enabled.then_some(cfg)
+            };
+            let requirements = Models::speech_requirements(
+                multi_stt_cfg.as_ref(),
+                &settings.transcription_model,
+                settings.multi_speaker_diarization,
+            );
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels(Need::Transcription));
             }
             if !job.user_initiated
                 && multi_stt_cfg.is_none()
-                && self.models.transcription_server_blocked()
+                && lokalbot_speech::models::is_remote(&settings.transcription_model)
+                && !lokalbot_core::remote_transcription::RemoteTranscription::from_settings(
+                    &settings,
+                )
+                .is_ready()
             {
                 return Ok(Outcome::WaitingForModels(Need::Transcription));
             }
@@ -520,9 +636,38 @@ impl Inner {
                     &library.meeting_dir(&meeting),
                 )),
             };
+            let tx_started_at = chrono::Utc::now();
+            let tx_timer = std::time::Instant::now();
+            let stt_model_label = match multi_stt_cfg.as_ref() {
+                Some(cfg) => format!(
+                    "{} + {} + {}",
+                    cfg.primary.id, cfg.tr_backup.id, cfg.fast_helper.id
+                ),
+                None => settings.transcription_model.clone(),
+            };
             self.stage(&meeting, Stage::Transcribing, "Transcribing", None);
             let (transcript, multi_segments) = if let Some(multi_cfg) = multi_stt_cfg.as_ref() {
-                let (transcript, multi_result) = transcribe_meeting_multi_stt(
+                let pass_device = |pass: usize| match pass {
+                    1 => match multi_cfg.primary.device {
+                        crate::speech::ExecutionDevice::IGpu => "iGPU",
+                        crate::speech::ExecutionDevice::Cpu => "CPU",
+                    },
+                    2 => match multi_cfg.tr_backup.device {
+                        crate::speech::ExecutionDevice::IGpu => "iGPU",
+                        crate::speech::ExecutionDevice::Cpu => "CPU",
+                    },
+                    _ => match multi_cfg.fast_helper.device {
+                        crate::speech::ExecutionDevice::IGpu => "iGPU",
+                        crate::speech::ExecutionDevice::Cpu => "CPU",
+                    },
+                };
+                let stt_run = self.shared.begin_model_run(
+                    "VAD",
+                    "silero-vad",
+                    Some(format!("{} · Detecting speech", meeting.display_title())),
+                );
+                let multi_stage = std::cell::Cell::new(0u8);
+                let res = transcribe_meeting_multi_stt(
                     &self.shared,
                     &meeting,
                     multi_cfg,
@@ -530,27 +675,78 @@ impl Inner {
                     audio.system.as_deref(),
                     &options,
                     &mut |progress| match progress {
-                        lokalbot_speech::MultiSttProgress::DetectingSpeech => self.stage(
-                            &meeting,
-                            Stage::PreparingModel("speech detection".into()),
-                            "Preparing transcription model",
-                            None,
-                        ),
-                        lokalbot_speech::MultiSttProgress::IdentifyingSpeakers => self.stage(
-                            &meeting,
-                            Stage::IdentifyingSpeakers,
-                            "Separating speakers",
-                            None,
-                        ),
-                        lokalbot_speech::MultiSttProgress::LoadingModel { model_id, .. } => self
-                            .stage(
+                        lokalbot_speech::MultiSttProgress::DetectingSpeech => {
+                            if multi_stage.get() != 0 {
+                                multi_stage.set(0);
+                                stt_run.transition(
+                                    "VAD",
+                                    "silero-vad",
+                                    Some(format!(
+                                        "{} · Detecting speech",
+                                        meeting.display_title()
+                                    )),
+                                );
+                            }
+                            self.stage(
+                                &meeting,
+                                Stage::PreparingModel("speech detection".into()),
+                                "Preparing transcription model",
+                                None,
+                            )
+                        }
+                        lokalbot_speech::MultiSttProgress::IdentifyingSpeakers => {
+                            if multi_stage.get() != 1 {
+                                multi_stage.set(1);
+                                stt_run.transition(
+                                    "Diarization",
+                                    "pyannote + titanet",
+                                    Some(format!(
+                                        "{} · Separating speakers",
+                                        meeting.display_title()
+                                    )),
+                                );
+                            }
+                            self.stage(
+                                &meeting,
+                                Stage::IdentifyingSpeakers,
+                                "Separating speakers",
+                                None,
+                            )
+                        }
+                        lokalbot_speech::MultiSttProgress::LoadingModel {
+                            model_id,
+                            pass,
+                            total_passes,
+                        } => {
+                            let label = format!("{model_id} ({})", pass_device(pass));
+                            multi_stage.set((pass + 1) as u8);
+                            stt_run.transition(
+                                "STT",
+                                label,
+                                Some(format!(
+                                    "{} · Pass {pass}/{total_passes} · loading",
+                                    meeting.display_title()
+                                )),
+                            );
+                            self.stage(
                                 &meeting,
                                 Stage::PreparingModel(model_id),
                                 "Preparing transcription model",
                                 None,
-                            ),
-                        lokalbot_speech::MultiSttProgress::Transcribing { fraction, .. } => {
+                            )
+                        }
+                        lokalbot_speech::MultiSttProgress::Transcribing {
+                            pass,
+                            total_passes,
+                            fraction,
+                            ..
+                        } => {
                             self.shared.speech.stand_aside();
+                            stt_run.update_detail(Some(format!(
+                                "{} · Pass {pass}/{total_passes} · {:.0}%",
+                                meeting.display_title(),
+                                fraction * 100.0
+                            )));
                             self.stage(
                                 &meeting,
                                 Stage::Transcribing,
@@ -559,7 +755,28 @@ impl Inner {
                             )
                         }
                     },
-                )?;
+                );
+                let (transcript, multi_result) = match res {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        stt_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
+                        drop(stt_run);
+                        self.append_step_log(
+                            &meeting,
+                            StepKind::Transcription,
+                            StepStatus::Failed,
+                            &stt_model_label,
+                            job.preset_override,
+                            tx_started_at,
+                            tx_timer.elapsed().as_secs_f64(),
+                            None,
+                            Some(msg),
+                        );
+                        return Err(err);
+                    }
+                };
+                drop(stt_run);
                 (transcript, Some(multi_result.segments))
             } else {
                 let stt_run = self.shared.begin_model_run(
@@ -630,7 +847,27 @@ impl Inner {
                             )
                         },
                     )
-                    .context("transcription")?;
+                    .context("transcription");
+                let detailed = match detailed {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        stt_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
+                        drop(stt_run);
+                        self.append_step_log(
+                            &meeting,
+                            StepKind::Transcription,
+                            StepStatus::Failed,
+                            &stt_model_label,
+                            job.preset_override,
+                            tx_started_at,
+                            tx_timer.elapsed().as_secs_f64(),
+                            None,
+                            Some(msg),
+                        );
+                        return Err(err);
+                    }
+                };
                 drop(stt_run);
                 let mut transcript = detailed.transcript;
                 if let Some(range) = meeting.valid_content_range() {
@@ -678,10 +915,22 @@ impl Inner {
                     None,
                 )
             };
+            self.append_step_log(
+                &meeting,
+                StepKind::Transcription,
+                StepStatus::Completed,
+                &stt_model_label,
+                job.preset_override,
+                tx_started_at,
+                tx_timer.elapsed().as_secs_f64(),
+                Some(format!("{} segments", transcript.segments.len())),
+                None,
+            );
             library.save_new_transcript(&meeting, &transcript)?;
             let transcript = match self.post_correct_transcript(
                 &meeting,
                 &settings,
+                job.preset_override,
                 transcript.clone(),
                 multi_segments.as_deref(),
             ) {
@@ -703,9 +952,26 @@ impl Inner {
             if transcript.segments.is_empty() {
                 return Ok(Outcome::Done);
             }
+        } else if job.post_correct
+            && let Some(transcript) = library.transcript(&meeting)?
+            && !transcript.segments.is_empty()
+        {
+            let mut pc_settings = settings.clone();
+            pc_settings.post_correction_enabled = true;
+            if let Ok(refined) = self.post_correct_transcript(
+                &meeting,
+                &pc_settings,
+                job.preset_override,
+                transcript,
+                None,
+            ) {
+                library.save_new_transcript(&meeting, &refined)?;
+                library.reindex_meeting(&meeting)?;
+                self.shared.emit(EngineEvent::LibraryChanged);
+            }
         }
 
-        if job.writes_notes(self.shared.settings().auto_summarize) {
+        if job.writes_notes(settings.auto_summarize) {
             let Some(mut transcript) = library.transcript(&meeting)? else {
                 return Ok(Outcome::Done);
             };
@@ -720,7 +986,16 @@ impl Inner {
                 return Ok(Outcome::Done);
             }
             let transcript = self.recover_speakers(&meeting, transcript)?;
-            let requirements = self.models.think_requirements();
+            let requirements = if crate::post_correction::local_llama_server_disabled(&settings) {
+                Vec::new()
+            } else if settings.summarizer_backend == SummarizerBackend::BuiltIn {
+                vec![
+                    settings.built_in_model_id.clone(),
+                    crate::models::RUNTIME_ID.to_string(),
+                ]
+            } else {
+                Vec::new()
+            };
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels(Need::Think));
             }
@@ -738,6 +1013,7 @@ impl Inner {
                 .with_priority(Priority::Pipeline, "meeting notes");
             self.stage(&meeting, Stage::Summarizing, "Writing notes", None);
             let user_notes = library.notes(&meeting)?;
+            let sum_started_at = chrono::Utc::now();
             let started = std::time::Instant::now();
             let folder = library.meeting_dir(&meeting);
             let options = lokalbot_ai::notes::NotesOptions {
@@ -752,12 +1028,13 @@ impl Inner {
                     Vec::new()
                 },
             };
+            let summary_model = think.display_name();
             let summary_run = self.shared.begin_model_run(
                 "Summary",
-                think.display_name(),
+                summary_model.clone(),
                 Some(format!("{} · Writing notes", meeting.display_title())),
             );
-            let notes = lokalbot_ai::notes::generate_meeting_notes_with(
+            let notes = match lokalbot_ai::notes::generate_meeting_notes_with(
                 &think,
                 &meeting,
                 &transcript,
@@ -771,11 +1048,46 @@ impl Inner {
                     )));
                     self.stage(&meeting, Stage::Summarizing, detail, None)
                 },
-            )?;
+            ) {
+                Ok(notes) => notes,
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    summary_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
+                    drop(summary_run);
+                    self.append_step_log(
+                        &meeting,
+                        StepKind::Summarization,
+                        StepStatus::Failed,
+                        &summary_model,
+                        job.preset_override,
+                        sum_started_at,
+                        started.elapsed().as_secs_f64(),
+                        None,
+                        Some(msg),
+                    );
+                    return Err(err);
+                }
+            };
             drop(summary_run);
+            let sum_elapsed = started.elapsed().as_secs_f64();
+            self.append_step_log(
+                &meeting,
+                StepKind::Summarization,
+                StepStatus::Completed,
+                &summary_model,
+                job.preset_override,
+                sum_started_at,
+                sum_elapsed,
+                Some(format!(
+                    "{} actions · {} decisions",
+                    notes.outcomes.action_items.len(),
+                    notes.outcomes.decision_records.len()
+                )),
+                None,
+            );
             self.shared.generation_metrics.record(
-                format!("Summary · {}", think.display_name()),
-                started.elapsed().as_secs_f64(),
+                format!("Summary · {summary_model}"),
+                sum_elapsed,
                 &notes.summary_markdown,
             );
             if library.transcript(&meeting)?.as_ref() != Some(&transcript) {
@@ -830,6 +1142,7 @@ impl Inner {
         &self,
         meeting: &Meeting,
         settings: &lokalbot_core::Settings,
+        preset: Option<ProcessingPreset>,
         transcript: lokalbot_core::Transcript,
         multi_segments: Option<&[lokalbot_speech::MultiSttSegment]>,
     ) -> Result<lokalbot_core::Transcript> {
@@ -839,7 +1152,33 @@ impl Inner {
             }
             _ => crate::post_correction::segments_from_transcript(&transcript),
         };
-        let (corrected, _) = crate::post_correction::correct_transcript_with_runtime(
+        let started_at = chrono::Utc::now();
+        let started = std::time::Instant::now();
+        let judge = if settings.post_correction_primary_judge_model.trim().is_empty() {
+            "Post-correction".to_string()
+        } else {
+            settings.post_correction_primary_judge_model.clone()
+        };
+        if !settings.post_correction_enabled {
+            self.append_step_log(
+                meeting,
+                StepKind::PostCorrection,
+                StepStatus::Skipped,
+                &judge,
+                preset,
+                started_at,
+                0.0,
+                Some("Post-correction disabled".into()),
+                None,
+            );
+            return Ok(transcript);
+        }
+        let pc_run = self.shared.begin_model_run(
+            "Post-correction",
+            judge.clone(),
+            Some("Refining transcript".into()),
+        );
+        let result = crate::post_correction::correct_transcript_with_progress(
             meeting,
             &self.shared.library,
             settings,
@@ -849,9 +1188,133 @@ impl Inner {
             &mut || {
                 self.stage(meeting, Stage::PostCorrecting, "Refining transcript", None);
             },
-        )?;
-        Ok(corrected)
+            &|done, total| {
+                pc_run.update_detail(Some(format!(
+                    "{} · Refining transcript ({done}/{total})",
+                    meeting.display_title()
+                )));
+            },
+        );
+        let elapsed = started.elapsed().as_secs_f64();
+        match result {
+            Ok((corrected, Some(summary))) => {
+                let (status, step_status, detail) = if summary.fallback_segments > 0 {
+                    (
+                        ModelRunStatus::Fallback,
+                        StepStatus::Fallback,
+                        format!(
+                            "{}/{} refined ({} fallback)",
+                            summary.refined_segments,
+                            summary.total_segments,
+                            summary.fallback_segments
+                        ),
+                    )
+                } else {
+                    (
+                        ModelRunStatus::Completed,
+                        StepStatus::Completed,
+                        format!(
+                            "{}/{} segments refined",
+                            summary.refined_segments, summary.total_segments
+                        ),
+                    )
+                };
+                pc_run.mark_status(status, Some(detail.clone()));
+                drop(pc_run);
+                self.append_step_log(
+                    meeting,
+                    StepKind::PostCorrection,
+                    step_status,
+                    &judge,
+                    preset,
+                    started_at,
+                    elapsed,
+                    Some(detail),
+                    summary.warnings.first().cloned(),
+                );
+                let joined = corrected
+                    .segments
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.shared.generation_metrics.record(
+                    format!("Post-correction · {judge}"),
+                    elapsed,
+                    &joined,
+                );
+                Ok(corrected)
+            }
+            Ok((corrected, None)) => {
+                drop(pc_run);
+                self.append_step_log(
+                    meeting,
+                    StepKind::PostCorrection,
+                    StepStatus::Skipped,
+                    &judge,
+                    preset,
+                    started_at,
+                    elapsed,
+                    Some("No segments to refine".into()),
+                    None,
+                );
+                Ok(corrected)
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                pc_run.mark_status(ModelRunStatus::Failed, Some(msg.clone()));
+                drop(pc_run);
+                self.append_step_log(
+                    meeting,
+                    StepKind::PostCorrection,
+                    StepStatus::Failed,
+                    &judge,
+                    preset,
+                    started_at,
+                    elapsed,
+                    Some("Raw transcript kept".into()),
+                    Some(msg),
+                );
+                Err(err)
+            }
+        }
     }
+}
+
+fn apply_preset_override(
+    settings: &lokalbot_core::Settings,
+    preset: ProcessingPreset,
+) -> lokalbot_core::Settings {
+    let mut out = settings.clone();
+    match preset {
+        ProcessingPreset::Lightweight => {
+            out.transcription_mode = lokalbot_core::TranscriptionMode::Single;
+            out.transcription_model = lokalbot_speech::models::DEFAULT_TRANSCRIPTION_MODEL.into();
+            out.post_correction_enabled = false;
+            out.summarizer_backend = SummarizerBackend::BuiltIn;
+            out.built_in_model_id = lokalbot_ai::catalog::PRESETS[1].think.into();
+            out.disable_local_llama_server = false;
+        }
+        ProcessingPreset::Balanced => {
+            out.transcription_mode = lokalbot_core::TranscriptionMode::Single;
+            out.transcription_model = lokalbot_speech::models::DEFAULT_TRANSCRIPTION_MODEL.into();
+            out.post_correction_enabled = false;
+            out.summarizer_backend = SummarizerBackend::BuiltIn;
+            out.built_in_model_id = lokalbot_ai::catalog::PRESETS[0].think.into();
+            out.disable_local_llama_server = false;
+        }
+        ProcessingPreset::AsymmetricMultiStt => {
+            out.transcription_mode = lokalbot_core::TranscriptionMode::AsymmetricMultiStt;
+            out.transcription_model = lokalbot_speech::models::WHISPER_TURBO_MODEL.into();
+            out.transcription_models.primary.id =
+                lokalbot_speech::models::WHISPER_TURBO_MODEL.into();
+            out.transcription_models.tr_backup.id =
+                lokalbot_speech::models::WHISPER_TURBO_TR_KHAN_MODEL.into();
+            out.transcription_models.fast_helper.id =
+                lokalbot_speech::models::ZIPFORMER_OAYK_MODEL.into();
+        }
+    }
+    out
 }
 
 pub(crate) fn transcribe_meeting_multi_stt(
@@ -1256,10 +1719,10 @@ mod tests {
     #[test]
     fn an_explicit_request_overrides_a_queued_automatic_one() {
         let mut job = Job::resumed(&saved(true));
-        job.merge(false, true, true);
+        job.merge(false, false, true, None, true);
         assert!(job.writes_notes(false));
         let mut job = Job::resumed(&saved(false));
-        job.merge(true, true, false);
+        job.merge(true, false, true, None, false);
         assert!(
             job.writes_notes(false),
             "an automatic enqueue keeps it explicit"
@@ -1364,8 +1827,10 @@ mod tests {
         Job {
             meeting_id: meeting.id,
             transcribe: true,
+            post_correct: false,
             summarize: true,
             summary_follows_setting: true,
+            preset_override: None,
             user_initiated: false,
             resumed: false,
         }
@@ -1470,8 +1935,10 @@ mod tests {
         let parked = Job {
             meeting_id: meeting.id,
             transcribe: true,
+            post_correct: false,
             summarize: false,
             summary_follows_setting: true,
+            preset_override: None,
             user_initiated: false,
             resumed: true,
         };
@@ -1656,7 +2123,7 @@ mod tests {
         };
         let corrected = pipeline
             .inner
-            .post_correct_transcript(&meeting, &settings, transcript, None)
+            .post_correct_transcript(&meeting, &settings, None, transcript, None)
             .unwrap();
         pipeline.stop();
 
@@ -1767,7 +2234,7 @@ mod tests {
         };
         let corrected = pipeline
             .inner
-            .post_correct_transcript(&meeting, &settings, transcript, None)
+            .post_correct_transcript(&meeting, &settings, None, transcript, None)
             .unwrap();
         pipeline.stop();
 
@@ -1829,7 +2296,7 @@ mod tests {
 
         let out_unconfigured = pipeline
             .inner
-            .post_correct_transcript(&meeting, &settings_unconfigured, transcript.clone(), None)
+            .post_correct_transcript(&meeting, &settings_unconfigured, None, transcript.clone(), None)
             .unwrap();
         assert_eq!(out_unconfigured.segments[0].text, "unchanged");
 
@@ -1845,7 +2312,7 @@ mod tests {
         );
         let out_disabled = pipeline
             .inner
-            .post_correct_transcript(&meeting, &settings_disabled, transcript, None)
+            .post_correct_transcript(&meeting, &settings_disabled, None, transcript, None)
             .unwrap();
         assert_eq!(out_disabled.segments[0].text, "unchanged");
         pipeline.stop();
@@ -1998,7 +2465,7 @@ mod tests {
         }];
         let corrected = pipeline
             .inner
-            .post_correct_transcript(&meeting, &settings, transcript, Some(&multi))
+            .post_correct_transcript(&meeting, &settings, None, transcript, Some(&multi))
             .unwrap();
         pipeline.stop();
 

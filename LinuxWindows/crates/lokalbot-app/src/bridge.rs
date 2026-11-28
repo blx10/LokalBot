@@ -83,6 +83,19 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             transcribe: *transcribe,
             summarize: *summarize,
         },
+        AppEvent::ReprocessMeeting {
+            meeting_id,
+            transcribe,
+            post_correct,
+            summarize,
+            preset,
+        } => Command::ReprocessMeeting {
+            meeting_id: *meeting_id,
+            transcribe: *transcribe,
+            post_correct: *post_correct,
+            summarize: *summarize,
+            preset: *preset,
+        },
         AppEvent::RegenerateDigest(day) => Command::RegenerateDigest(*day),
         AppEvent::AskQuestion {
             conversation_id,

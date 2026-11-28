@@ -100,6 +100,7 @@ impl MeetingsPage {
             tab => {
                 let body = match tab {
                     MeetingTab::Notes => self.render_notes_tab(cx),
+                    MeetingTab::Log => self.render_log_tab(&doc, cx),
                     _ => self.render_summary(&doc, cx),
                 };
                 let status = self.render_status(&doc, cx);
@@ -146,6 +147,379 @@ impl MeetingsPage {
             )
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
+    }
+
+    fn render_log_tab(&mut self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
+        use lokalbot_core::processing_log::{ProcessingPreset, StepKind, StepStatus};
+
+        let lb = cx.lb().clone();
+        let data = self.data.read(cx);
+        let processing = data.processing.get(&doc.meeting.id).cloned();
+        let busy = processing.is_some();
+        let settings = data.settings.clone();
+        let meeting_id = doc.meeting.id;
+        let selected_preset = self.reprocess_preset;
+        let has_audio = doc.has_audio;
+        let has_transcript = doc.has_transcript();
+        let has_summary = doc.has_summary();
+        let audit_exists = doc.post_correction_audit_exists;
+        let log_entries = doc.processing_log.entries.clone();
+
+        let latest_for = |kind: StepKind| {
+            log_entries
+                .iter()
+                .rev()
+                .find(|entry| entry.step == kind)
+                .cloned()
+        };
+
+        let status_color = |status: Option<StepStatus>| -> Hsla {
+            match status {
+                Some(StepStatus::Completed) => lb.accent_text,
+                Some(StepStatus::Fallback) | Some(StepStatus::Skipped) => lb.text_secondary,
+                Some(StepStatus::Failed) => lb.recording_text,
+                None => lb.text_tertiary,
+            }
+        };
+
+        let format_ts = |rfc: &str| -> String {
+            chrono::DateTime::parse_from_rfc3339(rfc)
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_else(|_| rfc.to_string())
+        };
+
+        let mut root = v_flex().w_full().gap(layout::PANEL_GAP);
+
+        if let Some(stage) = processing.as_ref() {
+            let stage_label: SharedString = match stage {
+                crate::state::ProcessingStage::Queued => "Queued".into(),
+                crate::state::ProcessingStage::WaitingForModels => "Waiting for models".into(),
+                crate::state::ProcessingStage::PreparingModel(m) => {
+                    format!("Preparing {m}").into()
+                }
+                crate::state::ProcessingStage::Transcribing => "Transcribing".into(),
+                crate::state::ProcessingStage::IdentifyingSpeakers => "Separating speakers".into(),
+                crate::state::ProcessingStage::PostCorrecting => "Refining transcript".into(),
+                crate::state::ProcessingStage::Summarizing => "Writing notes".into(),
+                crate::state::ProcessingStage::Failed(err) => format!("Failed: {err}").into(),
+            };
+            root = root.child(
+                panel_surface(cx).p(px(14.)).child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(Spinner::new().small())
+                        .child(
+                            div()
+                                .text_size(ty::BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(lb.text)
+                                .child(stage_label),
+                        ),
+                ),
+            );
+        }
+
+        let reprocess_card = panel_surface(cx).p(px(16.)).child(
+            v_flex()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(ty::BODY)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(lb.text)
+                        .child("Reprocess meeting"),
+                )
+                .child(
+                    div()
+                        .text_size(ty::CAPTION)
+                        .text_color(lb.text_secondary)
+                        .child(if has_audio {
+                            "Choose one of the three model presets to re-run transcription and summary from the saved audio."
+                        } else {
+                            "Audio recording is not available for this meeting; only transcript-based steps can be retried."
+                        }),
+                )
+                .when(has_audio, |this| {
+                    let mut preset_row = h_flex().gap(px(8.)).flex_wrap();
+                    for preset in ProcessingPreset::ALL {
+                        let active = preset == selected_preset;
+                        let btn = Button::new(("reprocess-preset", preset as usize))
+                            .label(preset.label())
+                            .small()
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.reprocess_preset = preset;
+                                cx.notify();
+                            }));
+                        preset_row = preset_row.child(btn);
+                    }
+                    let preset_desc = match selected_preset {
+                        ProcessingPreset::Lightweight => {
+                            "Lightweight: fast single-model speech + compact local Think model."
+                        }
+                        ProcessingPreset::Balanced => {
+                            "Balanced: default single-model speech + balanced local Think model."
+                        }
+                        ProcessingPreset::AsymmetricMultiStt => {
+                            "Asymmetric Multi-STT: 3-model speech pass (Whisper Turbo + TR Khan + Zipformer) + configured Think/Post-correction."
+                        }
+                    };
+                    let run_pc = selected_preset == ProcessingPreset::AsymmetricMultiStt
+                        && settings.post_correction_enabled;
+                    this.child(preset_row)
+                        .child(
+                            div()
+                                .text_size(ty::CAPTION)
+                                .text_color(lb.text_tertiary)
+                                .child(preset_desc),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("reprocess-meeting-run")
+                                    .label("Reprocess meeting")
+                                    .small()
+                                    .primary()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.data.update(cx, |_, cx| {
+                                            cx.emit(crate::state::AppEvent::ReprocessMeeting {
+                                                meeting_id,
+                                                transcribe: true,
+                                                post_correct: run_pc,
+                                                summarize: true,
+                                                preset: Some(selected_preset),
+                                            });
+                                        });
+                                    })),
+                            ),
+                        )
+                }),
+        );
+        root = root.child(reprocess_card);
+
+        let steps = [
+            (
+                StepKind::Transcription,
+                "Transcription",
+                has_transcript,
+                has_audio,
+            ),
+            (
+                StepKind::PostCorrection,
+                "Post-correction",
+                audit_exists,
+                has_transcript,
+            ),
+            (
+                StepKind::Summarization,
+                "Summary",
+                has_summary,
+                has_transcript,
+            ),
+        ];
+
+        let mut steps_col = v_flex().gap(px(10.)).child(
+            div()
+                .text_size(ty::BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(lb.text)
+                .child("Pipeline steps"),
+        );
+
+        for (kind, title, artifact_present, can_run) in steps {
+            let latest = latest_for(kind);
+            let status = latest.as_ref().map(|e| e.status).or_else(|| {
+                if artifact_present {
+                    Some(StepStatus::Completed)
+                } else {
+                    None
+                }
+            });
+            let status_text_label = match status {
+                Some(s) => s.label(),
+                None => "Not run",
+            };
+            let needs_retry = matches!(
+                status,
+                None | Some(StepStatus::Failed | StepStatus::Fallback | StepStatus::Skipped)
+            ) && can_run;
+
+            let summary_line = if let Some(entry) = latest.as_ref() {
+                let mut parts = vec![
+                    entry.model.clone(),
+                    lokalbot_core::time::timer(entry.elapsed_seconds),
+                    format_ts(&entry.finished_at),
+                ];
+                if let Some(preset) = entry.preset {
+                    parts.push(preset.label().to_string());
+                }
+                if let Some(detail) = entry.detail.as_ref().filter(|d| !d.is_empty()) {
+                    parts.push(detail.clone());
+                }
+                parts.join(" · ")
+            } else if artifact_present {
+                "Completed (recorded before per-meeting log)".to_string()
+            } else if !can_run {
+                "Prerequisites missing".to_string()
+            } else {
+                "Not yet run".to_string()
+            };
+
+            let error_line = latest.as_ref().and_then(|e| e.error.clone());
+            let (tx_flag, pc_flag, sum_flag, step_preset) = match kind {
+                StepKind::Transcription => (true, false, false, Some(selected_preset)),
+                StepKind::PostCorrection => (false, true, false, None),
+                StepKind::Summarization => (false, false, true, None),
+                _ => (false, false, false, None),
+            };
+
+            let row = v_flex()
+                .gap(px(4.))
+                .py(px(6.))
+                .border_t_1()
+                .border_color(lb.separator)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(ty::BODY)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(lb.text)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ty::CAPTION)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(status_color(status))
+                                        .child(status_text_label),
+                                ),
+                        )
+                        .when(needs_retry, |this| {
+                            this.child(
+                                Button::new(("retry-step", kind as usize))
+                                    .label("Retry")
+                                    .small()
+                                    .outline()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.data.update(cx, |_, cx| {
+                                            cx.emit(crate::state::AppEvent::ReprocessMeeting {
+                                                meeting_id,
+                                                transcribe: tx_flag,
+                                                post_correct: pc_flag,
+                                                summarize: sum_flag,
+                                                preset: step_preset,
+                                            });
+                                        });
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(ty::CAPTION)
+                        .text_color(lb.text_secondary)
+                        .child(summary_line),
+                )
+                .when_some(error_line, |this, err| {
+                    this.child(
+                        div()
+                            .text_size(ty::CAPTION)
+                            .text_color(lb.recording_text)
+                            .child(err),
+                    )
+                });
+            steps_col = steps_col.child(row);
+        }
+        root = root.child(panel_surface(cx).p(px(16.)).child(steps_col));
+
+        let mut history_col = v_flex().gap(px(8.)).child(
+            div()
+                .text_size(ty::BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(lb.text)
+                .child("Run history"),
+        );
+        if log_entries.is_empty() {
+            history_col = history_col.child(
+                div()
+                    .text_size(ty::CAPTION)
+                    .text_color(lb.text_tertiary)
+                    .child("No processing runs recorded yet for this meeting."),
+            );
+        } else {
+            for entry in log_entries.iter().rev() {
+                let mut meta = vec![
+                    entry.status.label().to_string(),
+                    entry.model.clone(),
+                    format!("{} → {}", format_ts(&entry.started_at), format_ts(&entry.finished_at)),
+                    lokalbot_core::time::timer(entry.elapsed_seconds),
+                ];
+                if let Some(preset) = entry.preset {
+                    meta.push(preset.label().to_string());
+                }
+                if let Some(detail) = entry.detail.as_ref().filter(|d| !d.is_empty()) {
+                    meta.push(detail.clone());
+                }
+                history_col = history_col.child(
+                    v_flex()
+                        .gap(px(2.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(lb.separator)
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(ty::CAPTION)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(lb.text)
+                                        .child(entry.step.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ty::CAPTION)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(status_color(Some(entry.status)))
+                                        .child(entry.status.label()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(ty::CAPTION)
+                                .text_color(lb.text_secondary)
+                                .child(meta.join(" · ")),
+                        )
+                        .when_some(entry.error.clone(), |this, err| {
+                            this.child(
+                                div()
+                                    .text_size(ty::CAPTION)
+                                    .text_color(lb.recording_text)
+                                    .child(err),
+                            )
+                        }),
+                );
+            }
+        }
+        root = root.child(panel_surface(cx).p(px(16.)).child(history_col));
+
+        root.into_any_element()
     }
 
     fn render_multi_selection(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -68,6 +68,7 @@ pub enum MeetingTab {
     Summary,
     Transcript,
     Notes,
+    Log,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1257,6 +1258,13 @@ pub enum AppEvent {
         meeting_id: Uuid,
         transcribe: bool,
         summarize: bool,
+    },
+    ReprocessMeeting {
+        meeting_id: Uuid,
+        transcribe: bool,
+        post_correct: bool,
+        summarize: bool,
+        preset: Option<lokalbot_core::processing_log::ProcessingPreset>,
     },
     RegenerateDigest(chrono::NaiveDate),
     AskQuestion {

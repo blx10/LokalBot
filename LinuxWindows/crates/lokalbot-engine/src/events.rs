@@ -19,6 +19,13 @@ pub enum Command {
         transcribe: bool,
         summarize: bool,
     },
+    ReprocessMeeting {
+        meeting_id: Uuid,
+        transcribe: bool,
+        post_correct: bool,
+        summarize: bool,
+        preset: Option<lokalbot_core::processing_log::ProcessingPreset>,
+    },
     RegenerateDigest(NaiveDate),
     Ask {
         conversation_id: Uuid,
