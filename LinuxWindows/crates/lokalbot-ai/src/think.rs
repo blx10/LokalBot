@@ -213,12 +213,40 @@ enum Backend {
     GeminiPlan(plans::gemini::Engine),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextSource {
+    Discovered,
+    Configured,
+    Fallback,
+}
+
+impl ContextSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Configured => "configured",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelCapabilities {
+    pub model_name: String,
+    pub model_id: String,
+    pub context_tokens: u32,
+    pub context_source: ContextSource,
+    pub streaming: bool,
+    pub structured_output: bool,
+    pub reasoning_levels: Vec<ReasoningLevel>,
+}
+
 struct Inner {
     backend: Backend,
     level: ReasoningLevel,
     priority: Priority,
     purpose: &'static str,
-    context_tokens: OnceLock<u32>,
+    context_tokens: OnceLock<(u32, ContextSource)>,
     published_levels: OnceLock<Option<ReasoningSupport>>,
     runtime: Option<RuntimeManager>,
 }
@@ -813,13 +841,13 @@ impl ThinkClient {
         }
     }
 
-    pub fn context_tokens(&self) -> u32 {
+    pub fn context_info(&self) -> (u32, ContextSource) {
         *self
             .inner
             .context_tokens
             .get_or_init(|| match &self.inner.backend {
-                Backend::BuiltIn { .. } => BUILT_IN_CONTEXT_TOKENS,
-                Backend::Ollama { .. } => OLLAMA_CONTEXT_TOKENS,
+                Backend::BuiltIn { .. } => (BUILT_IN_CONTEXT_TOKENS, ContextSource::Configured),
+                Backend::Ollama { .. } => (OLLAMA_CONTEXT_TOKENS, ContextSource::Configured),
                 Backend::Server {
                     base,
                     model,
@@ -827,22 +855,99 @@ impl ThinkClient {
                     dialect,
                     configured_context_tokens,
                     ..
-                } => discover_context(base, model, api_key.as_deref(), *dialect)
-                    .or_else(|| configured_context_tokens.filter(|&n| n > 0))
-                    .unwrap_or(match dialect {
-                        Dialect::LlamaServer => BUILT_IN_CONTEXT_TOKENS,
-                        _ => FALLBACK_CONTEXT_TOKENS,
-                    }),
-                Backend::Anthropic(engine) => {
-                    engine.discover_context().unwrap_or(FALLBACK_CONTEXT_TOKENS)
+                } => {
+                    if let Some(tokens) =
+                        discover_context(base, model, api_key.as_deref(), *dialect)
+                    {
+                        (tokens, ContextSource::Discovered)
+                    } else if let Some(tokens) = configured_context_tokens.filter(|&n| n > 0) {
+                        (tokens, ContextSource::Configured)
+                    } else {
+                        let tokens = match dialect {
+                            Dialect::LlamaServer => BUILT_IN_CONTEXT_TOKENS,
+                            _ => FALLBACK_CONTEXT_TOKENS,
+                        };
+                        (tokens, ContextSource::Fallback)
+                    }
                 }
-                Backend::ChatGptPlan(engine) => plans::chatgpt::context_tokens(&engine.model),
-                Backend::ClaudePlan(_) => 200_000,
-                Backend::AntigravityPlan(engine) => {
-                    plans::antigravity::context_tokens(&engine.model)
-                }
-                Backend::GeminiPlan(_) => 1_000_000,
+                Backend::Anthropic(engine) => match engine.discover_context() {
+                    Some(tokens) => (tokens, ContextSource::Discovered),
+                    None => (FALLBACK_CONTEXT_TOKENS, ContextSource::Fallback),
+                },
+                Backend::ChatGptPlan(engine) => (
+                    plans::chatgpt::context_tokens(&engine.model),
+                    ContextSource::Configured,
+                ),
+                Backend::ClaudePlan(_) => (200_000, ContextSource::Configured),
+                Backend::AntigravityPlan(engine) => (
+                    plans::antigravity::context_tokens(&engine.model),
+                    ContextSource::Configured,
+                ),
+                Backend::GeminiPlan(_) => (1_000_000, ContextSource::Configured),
             })
+    }
+
+    pub fn context_tokens(&self) -> u32 {
+        self.context_info().0
+    }
+
+    pub fn model_id(&self) -> String {
+        let named = |model: &str, fallback: &str| {
+            let trimmed = model.trim();
+            if trimmed.is_empty() {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        match &self.inner.backend {
+            Backend::BuiltIn { entry, .. } => entry.id.to_string(),
+            Backend::Server { model, .. } => named(model, "default model"),
+            Backend::Ollama { base, model } => {
+                if model.trim().is_empty() {
+                    self.ollama_model(base, model)
+                        .unwrap_or_else(|_| "default model".to_string())
+                } else {
+                    model.trim().to_string()
+                }
+            }
+            Backend::Anthropic(engine) => named(&engine.model, "default model"),
+            Backend::ChatGptPlan(engine) => named(&engine.model, SubscriptionPlan::ChatGpt.title()),
+            Backend::ClaudePlan(engine) => named(&engine.model, "Claude Code default"),
+            Backend::AntigravityPlan(engine) => named(&engine.model, "Antigravity default"),
+            Backend::GeminiPlan(engine) => named(&engine.model, "Gemini CLI default"),
+        }
+    }
+
+    pub fn capabilities(&self) -> ModelCapabilities {
+        let (context_tokens, context_source) = self.context_info();
+        let model_id = self.model_id();
+        let model_name = match &self.inner.backend {
+            Backend::Ollama { model, .. } if model.trim().is_empty() => model_id.clone(),
+            _ => self.model_label(),
+        };
+        let reasoning_levels = match &self.inner.backend {
+            Backend::BuiltIn { .. } | Backend::Server { .. } | Backend::Ollama { .. } => self
+                .reasoning_support()
+                .map(|support| support.levels)
+                .unwrap_or_default(),
+            Backend::Anthropic(engine) => engine.traits().reasoning_support().levels,
+            Backend::ChatGptPlan(engine) => {
+                plans::chatgpt::Engine::reasoning_support(&engine.model).levels
+            }
+            Backend::ClaudePlan(engine) => plans::claude::traits(&engine.model).0.levels,
+            Backend::AntigravityPlan(engine) => plans::antigravity::traits(&engine.model).0.levels,
+            Backend::GeminiPlan(_) => Vec::new(),
+        };
+        ModelCapabilities {
+            model_name,
+            model_id,
+            context_tokens,
+            context_source,
+            streaming: true,
+            structured_output: true,
+            reasoning_levels,
+        }
     }
 
     pub fn token_count(&self, text: &str) -> Result<Option<usize>> {

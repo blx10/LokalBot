@@ -559,9 +559,11 @@ impl NameSpeakerSheet {
                 page,
             }
         });
+        let focus = sheet.read(cx).name.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.w(px(560.)).close_button(false).child(sheet.clone())
         });
+        focus.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn save(&mut self, alias: Option<String>, window: &mut Window, cx: &mut Context<Self>) {

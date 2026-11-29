@@ -472,7 +472,8 @@ impl ModelsState {
                 "Optional, e.g. 65536",
                 &settings
                     .openai_context_tokens
-                    .map(|n| n.to_string())
+                    .filter(|&n| n > 0)
+                    .map(format_context_tokens)
                     .unwrap_or_default(),
                 window,
                 cx,
@@ -544,7 +545,6 @@ impl ModelsState {
         let mut subscriptions: Vec<Subscription> = [
             &state.openai_url,
             &state.openai_model,
-            &state.openai_context_tokens,
             &state.ollama_url,
             &state.ollama_model,
         ]
@@ -558,6 +558,27 @@ impl ModelsState {
             })
         })
         .collect();
+        subscriptions.push(cx.subscribe_in(
+            &state.openai_context_tokens,
+            window,
+            |page, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let (raw, cursor) = {
+                        let state = input.read(cx);
+                        (state.value().to_string(), state.cursor())
+                    };
+                    let (formatted, new_cursor) = format_context_tokens_editing(&raw, cursor);
+                    if raw != formatted {
+                        input.update(cx, |field, cx| {
+                            field.set_value(formatted, window, cx);
+                            field.set_selected_range(new_cursor..new_cursor, cx);
+                        });
+                    }
+                    page.models.saved = None;
+                    cx.notify();
+                }
+            },
+        ));
         for input in [
             &state.post_correction_url,
             &state.post_correction_judge,
@@ -706,7 +727,8 @@ impl ModelsState {
         if old.openai_context_tokens != new.openai_context_tokens {
             let text = new
                 .openai_context_tokens
-                .map(|n| n.to_string())
+                .filter(|&n| n > 0)
+                .map(format_context_tokens)
                 .unwrap_or_default();
             super::sync_input(&self.openai_context_tokens, &text, window, cx);
         }
@@ -748,13 +770,7 @@ impl ModelsState {
     }
 
     fn draft_openai_context_tokens(&self, cx: &App) -> Option<u32> {
-        self.openai_context_tokens
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|&n| n > 0)
+        parse_context_tokens(&self.openai_context_tokens.read(cx).value())
     }
 
     fn has_changes(&self, settings: &Settings, cx: &App) -> bool {
@@ -1913,7 +1929,7 @@ impl SettingsPage {
             );
         });
         if !ollama {
-            let normalized = context_tokens.map(|n| n.to_string()).unwrap_or_default();
+            let normalized = context_tokens.map(format_context_tokens).unwrap_or_default();
             if self.models.openai_context_tokens.read(cx).value().trim() != normalized {
                 self.models.openai_context_tokens.update(cx, |field, cx| {
                     field.set_value(normalized, window, cx);
@@ -2811,6 +2827,123 @@ pub(super) fn confirm_revoke_audio(
     });
 }
 
+#[cfg(target_os = "windows")]
+unsafe extern "system" {
+    fn GetLocaleInfoEx(
+        lpLocaleName: *const u16,
+        LCType: u32,
+        lpLCData: *mut u16,
+        cchData: i32,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn windows_thousands_separator() -> Option<char> {
+    const LOCALE_STHOUSAND: u32 = 0x0000_000F;
+    let mut buf = [0u16; 16];
+    let len = unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            LOCALE_STHOUSAND,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
+    if len <= 1 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+    s.chars().next().filter(|ch| !ch.is_ascii_digit())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_thousands_separator() -> Option<char> {
+    None
+}
+
+fn thousands_separator_for_locale(tag: &str) -> char {
+    let primary = tag
+        .split(['.', '@', '_', '-'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "tr" | "de" | "es" | "it" | "nl" | "pt" | "el" | "da" | "ro" | "vi" | "id" => '.',
+        _ => ',',
+    }
+}
+
+fn thousands_separator() -> char {
+    if let Some(sep) = windows_thousands_separator() {
+        return sep;
+    }
+    for key in ["LC_ALL", "LC_NUMERIC", "LANG"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            return thousands_separator_for_locale(&val);
+        }
+    }
+    thousands_separator_for_locale(lokalbot_i18n::current().code)
+}
+
+fn format_digits_with_separator(digits: &str, sep: char) -> String {
+    let len = digits.len();
+    if len <= 3 {
+        return digits.to_string();
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_context_tokens(value: u32) -> String {
+    format_digits_with_separator(&value.to_string(), thousands_separator())
+}
+
+fn format_context_tokens_editing_with_sep(raw: &str, cursor: usize, sep: char) -> (String, usize) {
+    let clamped = cursor.min(raw.len());
+    let digits_before = raw
+        .char_indices()
+        .take_while(|(idx, _)| *idx < clamped)
+        .filter(|(_, ch)| ch.is_ascii_digit())
+        .count();
+    let digits: String = raw.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    let formatted = format_digits_with_separator(&digits, sep);
+    if digits_before == 0 {
+        return (formatted, 0);
+    }
+    let mut seen = 0usize;
+    let mut new_cursor = formatted.len();
+    for (idx, ch) in formatted.char_indices() {
+        if ch.is_ascii_digit() {
+            seen += 1;
+            if seen == digits_before {
+                new_cursor = idx + ch.len_utf8();
+                break;
+            }
+        }
+    }
+    (formatted, new_cursor)
+}
+
+fn format_context_tokens_editing(raw: &str, cursor: usize) -> (String, usize) {
+    format_context_tokens_editing_with_sep(raw, cursor, thousands_separator())
+}
+
+fn parse_context_tokens(raw: &str) -> Option<u32> {
+    let digits: String = raw.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok().filter(|&n| n > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3053,5 +3186,35 @@ mod tests {
             settings.disable_local_llama_server = true;
             assert!(!preset.matches(&settings));
         }
+    }
+
+    #[test]
+    fn context_tokens_formatting_and_parsing_respect_separators_and_cursor() {
+        assert_eq!(thousands_separator_for_locale("tr_TR.UTF-8"), '.');
+        assert_eq!(thousands_separator_for_locale("de-DE"), '.');
+        assert_eq!(thousands_separator_for_locale("en_US.UTF-8"), ',');
+
+        assert_eq!(format_digits_with_separator("200000", '.'), "200.000");
+        assert_eq!(format_digits_with_separator("65536", ','), "65,536");
+        assert_eq!(format_digits_with_separator("512", '.'), "512");
+
+        assert_eq!(
+            format_context_tokens_editing_with_sep("200000", 6, '.'),
+            ("200.000".to_string(), 7)
+        );
+        assert_eq!(
+            format_context_tokens_editing_with_sep("2050.000", 3, '.'),
+            ("2.050.000".to_string(), 4)
+        );
+        assert_eq!(
+            format_context_tokens_editing_with_sep("200.000", 0, '.'),
+            ("200.000".to_string(), 0)
+        );
+
+        assert_eq!(parse_context_tokens("200.000"), Some(200_000));
+        assert_eq!(parse_context_tokens("200,000"), Some(200_000));
+        assert_eq!(parse_context_tokens("  65536 "), Some(65_536));
+        assert_eq!(parse_context_tokens("0"), None);
+        assert_eq!(parse_context_tokens(""), None);
     }
 }

@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
+use lokalbot_ai::think::ModelCapabilities;
 use lokalbot_core::Settings;
 use lokalbot_core::access::remote_block_reason;
 use lokalbot_core::remote_transcription::RemoteTranscription;
-use lokalbot_core::settings::SummarizerBackend;
+use lokalbot_core::settings::{ReasoningLevel, SummarizerBackend};
 use parking_lot::Mutex;
 use sha2::{Digest as _, Sha256};
 
@@ -231,7 +232,7 @@ impl ModelChecks {
             let same = before == connection_identity(&latest, backend);
             let (reply, error) = match result {
                 _ if !same => (None, None),
-                Ok(reply) => (Some(reply.chars().take(120).collect()), None),
+                Ok(reply) => (Some(reply), None),
                 Err(error) => (None, Some(format!("{error:#}"))),
             };
             inner
@@ -273,7 +274,7 @@ impl ModelChecks {
             let same = before == post_correction_identity(&latest);
             let (reply, error) = match result {
                 _ if !same => (None, None),
-                Ok(reply) => (Some(reply.chars().take(120).collect()), None),
+                Ok(reply) => (Some(reply), None),
                 Err(error) => (None, Some(format!("{error:#}"))),
             };
             inner
@@ -428,7 +429,7 @@ impl Inner {
                 "The model returned an empty response. Try another check."
             ));
         }
-        Ok(reply)
+        Ok(format_capabilities(&client.capabilities()))
     }
 
     fn ask_think(&self, config: &Settings) -> Result<String> {
@@ -445,7 +446,7 @@ impl Inner {
                 "The model returned an empty response. Try another check."
             ));
         }
-        Ok(reply)
+        Ok(format_capabilities(&think.capabilities()))
     }
 
     fn check_autocomplete(&self, config: &Settings) -> Result<()> {
@@ -457,6 +458,73 @@ impl Inner {
         );
         client.complete(&request).map(|_| ())
     }
+}
+
+fn format_token_count(tokens: u32) -> String {
+    let digits = tokens.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn reasoning_level_label(level: ReasoningLevel) -> &'static str {
+    match level {
+        ReasoningLevel::Automatic => "automatic",
+        ReasoningLevel::Off => "off",
+        ReasoningLevel::Minimal => "minimal",
+        ReasoningLevel::Low => "low",
+        ReasoningLevel::Medium => "medium",
+        ReasoningLevel::High => "high",
+        ReasoningLevel::Xhigh => "xhigh",
+        ReasoningLevel::Max => "max",
+    }
+}
+
+pub(crate) fn format_capabilities(caps: &ModelCapabilities) -> String {
+    let model = if caps.model_id.is_empty() || caps.model_name == caps.model_id {
+        caps.model_name.clone()
+    } else {
+        format!("{} ({})", caps.model_name, caps.model_id)
+    };
+    let context = format!(
+        "{} ctx ({})",
+        format_token_count(caps.context_tokens),
+        caps.context_source.label()
+    );
+    let streaming = if caps.streaming {
+        "streaming"
+    } else {
+        "no streaming"
+    };
+    let structured = if caps.structured_output {
+        "JSON schema"
+    } else {
+        "no JSON schema"
+    };
+    let reasoning = if caps.reasoning_levels.is_empty() {
+        "no reasoning".to_string()
+    } else {
+        let levels: Vec<&str> = caps
+            .reasoning_levels
+            .iter()
+            .copied()
+            .map(reasoning_level_label)
+            .collect();
+        format!("reasoning: {}", levels.join("/"))
+    };
+    [
+        model,
+        context,
+        streaming.to_string(),
+        structured.to_string(),
+        reasoning,
+    ]
+    .join(" · ")
 }
 
 #[cfg(test)]
@@ -545,5 +613,137 @@ mod tests {
         assert!(has_words("会议"));
         assert!(!has_words(" 12, 3. "));
         assert!(!has_words(""));
+    }
+
+    #[test]
+    fn format_capabilities_includes_model_id_context_source_and_features() {
+        let caps = ModelCapabilities {
+            model_name: "Qwen 3.5 4B".into(),
+            model_id: "qwen3.5-4b".into(),
+            context_tokens: 32_768,
+            context_source: lokalbot_ai::think::ContextSource::Configured,
+            streaming: true,
+            structured_output: true,
+            reasoning_levels: vec![
+                ReasoningLevel::Off,
+                ReasoningLevel::Low,
+                ReasoningLevel::Medium,
+                ReasoningLevel::High,
+            ],
+        };
+        assert_eq!(
+            format_capabilities(&caps),
+            "Qwen 3.5 4B (qwen3.5-4b) · 32,768 ctx (configured) · streaming · JSON schema · reasoning: off/low/medium/high"
+        );
+
+        let same_id = ModelCapabilities {
+            model_name: "gpt-4o".into(),
+            model_id: "gpt-4o".into(),
+            context_tokens: 16_384,
+            context_source: lokalbot_ai::think::ContextSource::Fallback,
+            streaming: false,
+            structured_output: false,
+            reasoning_levels: Vec::new(),
+        };
+        assert_eq!(
+            format_capabilities(&same_id),
+            "gpt-4o · 16,384 ctx (fallback) · no streaming · no JSON schema · no reasoning"
+        );
+    }
+
+    #[test]
+    fn capabilities_reports_discovered_configured_and_fallback_context() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("GET /v1/models") {
+                    r#"{"data":[{"id":"qwen3-8b","max_model_len":65536},{"id":"plain-model"}]}"#
+                } else {
+                    r#"{"error":{"message":"not found"}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let runtime = lokalbot_ai::RuntimeManager::new(
+            lokalbot_core::LibraryPaths::new(std::env::temp_dir()),
+            &Settings::default(),
+        );
+        let base_url = format!("http://{addr}/v1");
+
+        let discovered_settings = Settings {
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: base_url.clone(),
+            openai_model: "qwen3-8b".into(),
+            ..Default::default()
+        };
+        let discovered = lokalbot_ai::ThinkClient::new(&runtime, &discovered_settings)
+            .unwrap()
+            .capabilities();
+        assert_eq!(discovered.model_id, "qwen3-8b");
+        assert_eq!(discovered.context_tokens, 65_536);
+        assert_eq!(
+            discovered.context_source,
+            lokalbot_ai::think::ContextSource::Discovered
+        );
+        assert!(discovered.streaming);
+        assert!(discovered.structured_output);
+        assert!(!discovered.reasoning_levels.is_empty());
+
+        let configured_settings = Settings {
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: base_url.clone(),
+            openai_model: "plain-model".into(),
+            openai_context_tokens: Some(49_152),
+            ..Default::default()
+        };
+        let configured = lokalbot_ai::ThinkClient::new(&runtime, &configured_settings)
+            .unwrap()
+            .capabilities();
+        assert_eq!(configured.context_tokens, 49_152);
+        assert_eq!(
+            configured.context_source,
+            lokalbot_ai::think::ContextSource::Configured
+        );
+
+        let fallback_settings = Settings {
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: base_url,
+            openai_model: "plain-model".into(),
+            openai_context_tokens: None,
+            ..Default::default()
+        };
+        let fallback = lokalbot_ai::ThinkClient::new(&runtime, &fallback_settings)
+            .unwrap()
+            .capabilities();
+        assert_eq!(fallback.context_tokens, 16_384);
+        assert_eq!(
+            fallback.context_source,
+            lokalbot_ai::think::ContextSource::Fallback
+        );
+        assert_eq!(
+            fallback.reasoning_levels,
+            vec![
+                ReasoningLevel::Off,
+                ReasoningLevel::Low,
+                ReasoningLevel::Medium,
+                ReasoningLevel::High,
+            ]
+        );
+
+        let _ = handle.join();
     }
 }

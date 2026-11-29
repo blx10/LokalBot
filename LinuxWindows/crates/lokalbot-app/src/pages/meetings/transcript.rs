@@ -397,6 +397,8 @@ impl MeetingsPage {
                 .as_ref()
                 .is_some_and(|current| current.location.transcript_row() == Some(row_ix));
         let start = row.start;
+        let next_start = doc.rows.get(row_ix + 1).map(|next| next.start);
+        let stop_at = super::playback::transcript_segment_end(start, row.end, next_start);
         let stamp = short_stamp(start);
         let marked_stamp =
             self.find_marked(Location::RowTime(row_ix), &stamp, stamp.clone(), false, cx);
@@ -506,7 +508,7 @@ impl MeetingsPage {
                     .when(is_current, |this| this.bg(lb.accent_fill.opacity(0.14)))
                     .when(!is_current, |this| this.hover(|s| s.bg(lb.hover)))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        this.activate_transcript_row(start, event.click_count(), cx);
+                        this.activate_transcript_row(start, stop_at, event.click_count(), cx);
                     }))
                     .child(time)
                     .child(
