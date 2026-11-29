@@ -306,6 +306,81 @@ pub(crate) fn my_addresses(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct MeetingCalendarLookup {
+    pub events: Vec<CalendarEvent>,
+    pub sources_available: bool,
+    pub problems: Vec<String>,
+}
+
+pub fn matching_events(
+    events: &[CalendarEvent],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Vec<CalendarEvent> {
+    let grace = chrono::Duration::minutes(10);
+    let mut matched: Vec<CalendarEvent> = events
+        .iter()
+        .filter(|event| {
+            !event.title.trim().is_empty()
+                && event.end >= start - grace
+                && event.start <= end + grace
+        })
+        .cloned()
+        .collect();
+    matched.sort_by(|a, b| {
+        let overlap = |ev: &CalendarEvent| -> i64 {
+            let s = ev.start.max(start);
+            let e = ev.end.min(end);
+            (e - s).num_seconds().max(0)
+        };
+        let dist = |ev: &CalendarEvent| -> i64 { (ev.start - start).num_seconds().abs() };
+        overlap(b)
+            .cmp(&overlap(a))
+            .then_with(|| dist(a).cmp(&dist(b)))
+            .then_with(|| a.start.cmp(&b.start))
+    });
+    matched
+}
+
+pub fn events_for_meeting(
+    settings: &Settings,
+    meeting: &lokalbot_core::Meeting,
+) -> MeetingCalendarLookup {
+    let links = crate::secrets::calendar_links().unwrap_or_default();
+    let evolution = settings.calendar_evolution_enabled && cfg!(target_os = "linux");
+    let outlook = settings.calendar_outlook_enabled && cfg!(windows);
+    let sources = CalendarSources {
+        links,
+        evolution,
+        outlook,
+    };
+    if sources.is_empty() {
+        return MeetingCalendarLookup::default();
+    }
+    let start = meeting.started_at;
+    let end = meeting.ended_at.unwrap_or_else(|| {
+        start + chrono::Duration::seconds(meeting.duration_seconds().max(60.0) as i64)
+    });
+    let (from, _) = lokalbot_core::time::local_day_bounds(start.with_timezone(&Local).date_naive());
+    let (_, to) = lokalbot_core::time::local_day_bounds(end.with_timezone(&Local).date_naive());
+    let options = ParseOptions {
+        provider: String::new(),
+        from,
+        to,
+        my_addresses: my_addresses(settings),
+        calendar_title: None,
+        default_zone: None,
+    };
+    let report = lokalbot_platform::calendar::fetch(&sources, &options);
+    let events = matching_events(&report.events, start, end);
+    MeetingCalendarLookup {
+        events,
+        sources_available: report.sources_read > 0 || !report.problems.is_empty(),
+        problems: report.problems,
+    }
+}
+
 fn publish(shared: &Shared, snapshot: CalendarSnapshot) {
     let changed = {
         let mut state = shared.calendar.state.lock();
@@ -345,5 +420,34 @@ mod tests {
             lokalbot_core::time::local_day_bounds(day(9)).0
         );
         assert_eq!(options.to, lokalbot_core::time::local_day_bounds(day(17)).1);
+    }
+
+    #[test]
+    fn matching_events_filters_and_orders_by_overlap_then_start() {
+        use chrono::TimeZone as _;
+        let start = Utc.with_ymd_and_hms(2026, 11, 29, 10, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 11, 29, 11, 0, 0).unwrap();
+        let make = |id: &str, title: &str, s_h: u32, s_m: u32, e_h: u32, e_m: u32| CalendarEvent {
+            provider: "outlook".into(),
+            external_id: id.into(),
+            title: title.into(),
+            start: Utc.with_ymd_and_hms(2026, 11, 29, s_h, s_m, 0).unwrap(),
+            end: Utc.with_ymd_and_hms(2026, 11, 29, e_h, e_m, 0).unwrap(),
+            source_calendar_title: None,
+            meeting_url: None,
+            participant_names: Vec::new(),
+            participant_identities: Vec::new(),
+            agenda: None,
+        };
+        let events = vec![
+            make("far", "Too Far", 12, 0, 13, 0),
+            make("empty", "   ", 10, 0, 11, 0),
+            make("grace", "Grace Touch", 11, 5, 11, 30),
+            make("partial", "Partial Overlap", 10, 30, 11, 30),
+            make("exact", "Exact Match", 10, 0, 11, 0),
+        ];
+        let matched = matching_events(&events, start, end);
+        let ids: Vec<&str> = matched.iter().map(|e| e.external_id.as_str()).collect();
+        assert_eq!(ids, vec!["exact", "partial", "grace"]);
     }
 }

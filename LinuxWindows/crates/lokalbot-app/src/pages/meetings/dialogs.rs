@@ -1750,6 +1750,358 @@ impl Render for BoundarySheet {
     }
 }
 
+pub(crate) struct RenameMeetingSheet {
+    data: Entity<AppData>,
+    meeting: Meeting,
+    title: Entity<InputState>,
+    working: bool,
+    error: Option<SharedString>,
+    _subscription: gpui_kit::Subscription,
+}
+
+impl RenameMeetingSheet {
+    pub(crate) fn open(
+        data: Entity<AppData>,
+        meeting: Meeting,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let current = meeting.display_title();
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::placeholder("Meeting title", window, cx))
+                .default_value(current)
+        });
+        let sheet = cx.new(|cx| {
+            let subscription = cx.subscribe_in(&title, window, |this: &mut Self, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save(window, cx);
+                }
+            });
+            Self {
+                data,
+                meeting,
+                title,
+                working: false,
+                error: None,
+                _subscription: subscription,
+            }
+        });
+        let focus = sheet.read(cx).title.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.w(px(460.)).close_button(false).child(sheet.clone())
+        });
+        focus.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let next = self.title.read(cx).value().trim().to_string();
+        if next.is_empty() {
+            self.error = Some("Meeting title cannot be empty.".into());
+            cx.notify();
+            return;
+        }
+        self.working = true;
+        self.error = None;
+        cx.notify();
+        let library = self.data.read(cx).library.clone();
+        let meeting = self.meeting.clone();
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    lokalbot_engine::library_ops::rename_meeting(&library, &meeting, &next)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(updated) => {
+                    data.update(cx, |data, cx| {
+                        data.reload(cx);
+                        data.show_message(
+                            format!("Meeting renamed to \"{}\".", updated.display_title()),
+                            cx,
+                        );
+                    });
+                    window.close_dialog(cx);
+                }
+                Err(err) => {
+                    this.working = false;
+                    this.error = Some(err.to_string().into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for RenameMeetingSheet {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lb = cx.lb().clone();
+        let empty = self.title.read(cx).value().trim().is_empty();
+        v_flex()
+            .gap(px(14.))
+            .child(
+                div()
+                    .text_size(ty::QUESTION)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(lb.text)
+                    .child("Rename meeting"),
+            )
+            .child(
+                v_flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(ty::SECONDARY)
+                            .text_color(lb.text_secondary)
+                            .child("Meeting title"),
+                    )
+                    .child(Input::new(&self.title)),
+            )
+            .when_some(self.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.attention_text)
+                        .child(crate::ui::text::paragraph(error)),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        crate::ui::controls::bordered(
+                            "rename-meeting-cancel",
+                            lokalbot_i18n::tr("Cancel"),
+                        )
+                        .disabled(self.working)
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("rename-meeting-save")
+                            .primary()
+                            .label(lokalbot_i18n::tr("Save"))
+                            .disabled(empty || self.working)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+    }
+}
+
+pub(crate) struct CalendarMatchSheet {
+    data: Entity<AppData>,
+    meeting: Meeting,
+    events: Vec<lokalbot_core::calendar::CalendarEvent>,
+    working: bool,
+    error: Option<SharedString>,
+}
+
+impl CalendarMatchSheet {
+    pub(crate) fn open(
+        data: Entity<AppData>,
+        meeting: Meeting,
+        events: Vec<lokalbot_core::calendar::CalendarEvent>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let sheet = cx.new(|_| Self {
+            data,
+            meeting,
+            events,
+            working: false,
+            error: None,
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.w(px(520.)).close_button(false).child(sheet.clone())
+        });
+    }
+
+    fn choose(
+        &mut self,
+        event: lokalbot_core::calendar::CalendarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working {
+            return;
+        }
+        self.working = true;
+        self.error = None;
+        cx.notify();
+        let (library, use_agenda) = {
+            let data = self.data.read(cx);
+            (data.library.clone(), data.settings.use_calendar_agenda)
+        };
+        let meeting = self.meeting.clone();
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    lokalbot_engine::library_ops::apply_calendar_event(
+                        &library,
+                        &meeting,
+                        &event,
+                        use_agenda,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(updated) => {
+                    data.update(cx, |data, cx| {
+                        data.reload(cx);
+                        data.show_message(
+                            format!("Meeting renamed to \"{}\".", updated.display_title()),
+                            cx,
+                        );
+                    });
+                    window.close_dialog(cx);
+                }
+                Err(err) => {
+                    this.working = false;
+                    this.error = Some(err.to_string().into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for CalendarMatchSheet {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lb = cx.lb().clone();
+        let hover = lb.hover;
+        let rows: Vec<AnyElement> = self
+            .events
+            .iter()
+            .enumerate()
+            .map(|(ix, event)| {
+                let start = event
+                    .start
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string();
+                let end = event
+                    .end
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string();
+                let mut meta = vec![format!("{start} – {end}")];
+                if let Some(cal) = event
+                    .source_calendar_title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                {
+                    meta.push(cal.to_string());
+                } else if !event.provider.is_empty() {
+                    meta.push(event.provider.clone());
+                }
+                if !event.participant_names.is_empty() {
+                    meta.push(format!("{} participants", event.participant_names.len()));
+                }
+                let chosen = event.clone();
+                h_flex()
+                    .id(("calendar-match-event", ix))
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .gap(px(10.))
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(lb.group_stroke)
+                    .bg(lb.group_fill)
+                    .when(!self.working, |this| {
+                        this.cursor_pointer().hover(move |s| s.bg(hover))
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ty::BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(lb.text)
+                                    .child(event.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(ty::CAPTION)
+                                    .text_color(lb.text_secondary)
+                                    .child(meta.join(" · ")),
+                            ),
+                    )
+                    .child(crate::ui::icon(Ico::ChevronRight, px(14.), lb.supporting))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose(chosen.clone(), window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex()
+            .gap(px(14.))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(ty::QUESTION)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(lb.text)
+                            .child("Choose calendar event"),
+                    )
+                    .child(
+                        div()
+                            .text_size(ty::SECONDARY)
+                            .text_color(lb.text_secondary)
+                            .child(crate::ui::text::paragraph(
+                                "Multiple calendar events matched this meeting's time. Select one to apply its title and details.",
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("calendar-match-list")
+                    .max_h(px(320.))
+                    .overflow_y_scrollbar()
+                    .child(v_flex().w_full().gap(px(8.)).children(rows)),
+            )
+            .when_some(self.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.attention_text)
+                        .child(crate::ui::text::paragraph(error)),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        crate::ui::controls::bordered(
+                            "calendar-match-cancel",
+                            lokalbot_i18n::tr("Cancel"),
+                        )
+                        .disabled(self.working)
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
