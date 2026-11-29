@@ -94,23 +94,32 @@ pub(crate) fn identity(role: ModelRole, settings: &Settings, api_key: &str) -> V
 
 fn post_correction_identity(settings: &Settings) -> Vec<String> {
     let pc = crate::post_correction::post_correction_config(settings);
+    let (online_url, online_model) = crate::post_correction::online_service_endpoint(settings);
     let (base_url, judge) = match pc {
         Some(cfg) => (cfg.base_url, cfg.primary_judge_model),
-        None => (
-            settings.post_correction_base_url.clone(),
-            settings.post_correction_primary_judge_model.clone(),
-        ),
+        None => {
+            let judge = if settings.post_correction_use_online_service {
+                online_model
+            } else if !settings.post_correction_primary_judge_model.trim().is_empty() {
+                settings.post_correction_primary_judge_model.trim().to_string()
+            } else {
+                settings.built_in_model_id.trim().to_string()
+            };
+            let base = if settings.post_correction_use_online_service {
+                online_url
+            } else {
+                settings.post_correction_base_url.clone()
+            };
+            (base, judge)
+        }
     };
     let resolved_key = crate::secrets::resolve_post_correction_api_key(settings).unwrap_or_default();
     vec![
-        base_url,
+        base_url.clone(),
         judge,
         format!("{:?}", settings.open_router_data_policy),
-        remote_block_reason(
-            &settings.post_correction_base_url,
-            &settings.approved_remote_inference_origins,
-        )
-        .unwrap_or_default(),
+        remote_block_reason(&base_url, &settings.approved_remote_inference_origins)
+            .unwrap_or_default(),
         hex::encode(Sha256::digest(resolved_key.as_bytes())),
     ]
 }
@@ -389,13 +398,28 @@ impl Inner {
     }
 
     fn ask_post_correction(&self, settings: &Settings) -> Result<String> {
-        let judge = settings.post_correction_primary_judge_model.trim();
-        let judge = if judge.is_empty() {
-            lokalbot_ai::post_correction::PostCorrectionConfig::default().primary_judge_model
-        } else {
-            judge.to_string()
+        let (online_url, online_model) = crate::post_correction::online_service_endpoint(settings);
+        let (base_url, judge) = match crate::post_correction::post_correction_config(settings) {
+            Some(cfg) => (cfg.base_url, cfg.primary_judge_model),
+            None => {
+                let judge = if settings.post_correction_use_online_service {
+                    online_model
+                } else if !settings.post_correction_primary_judge_model.trim().is_empty() {
+                    settings.post_correction_primary_judge_model.trim().to_string()
+                } else {
+                    settings.built_in_model_id.trim().to_string()
+                };
+                let base = if settings.post_correction_use_online_service {
+                    online_url
+                } else {
+                    settings.post_correction_base_url.trim().to_string()
+                };
+                (base, judge)
+            }
         };
-        if lokalbot_ai::post_correction::is_local_catalog_model(&judge) {
+        if !settings.post_correction_use_online_service
+            && lokalbot_ai::post_correction::is_local_catalog_model(&judge)
+        {
             let local_settings = Settings {
                 summarizer_backend: SummarizerBackend::BuiltIn,
                 built_in_model_id: judge,
@@ -404,9 +428,12 @@ impl Inner {
             };
             return self.ask_think(&local_settings);
         }
-        let base_url = settings.post_correction_base_url.trim();
+        let base_url = base_url.trim();
         if base_url.is_empty() {
-            return Err(anyhow!("Post-correction server URL is empty."));
+            return Err(anyhow!("Online service server URL is empty."));
+        }
+        if judge.trim().is_empty() {
+            return Err(anyhow!("Online service model ID is empty."));
         }
         let api_key = crate::secrets::resolve_post_correction_api_key(settings);
         let client = lokalbot_ai::ThinkClient::openai_compatible(

@@ -311,9 +311,13 @@ impl SettingsPage {
             )
         };
         let running = check.running;
-        let is_local = lokalbot_ai::post_correction::is_local_catalog_model(
-            &settings.post_correction_primary_judge_model,
-        );
+        let is_local = !settings.post_correction_use_online_service
+            && (settings.post_correction_primary_judge_model.trim().is_empty()
+                || lokalbot_ai::post_correction::is_local_catalog_model(
+                    &settings.post_correction_primary_judge_model,
+                ));
+        let (online_url, online_model) =
+            lokalbot_engine::post_correction::online_service_endpoint(&settings);
         let mut column = v_flex()
             .gap(px(8.))
             .child(
@@ -336,7 +340,7 @@ impl SettingsPage {
                 if has_changes {
                     lokalbot_i18n::tr("Save changes before checking this connection.")
                 } else if is_local {
-                    lokalbot_i18n::tr("Connection checks run a short sample prompt on this PC using the selected judge model.")
+                    lokalbot_i18n::tr("Connection checks run a short sample prompt on this PC using the selected model.")
                 } else {
                     lokalbot_i18n::tr("Connection checks send a short sample prompt to this server. No meeting or screen content is used.")
                 },
@@ -350,10 +354,24 @@ impl SettingsPage {
                 ));
             }
             if let Some(error) = &check.error {
+                let effective_url = if is_local {
+                    ""
+                } else {
+                    online_url.as_str()
+                };
+                let effective_model = if is_local {
+                    if settings.post_correction_primary_judge_model.trim().is_empty() {
+                        settings.built_in_model_id.as_str()
+                    } else {
+                        settings.post_correction_primary_judge_model.as_str()
+                    }
+                } else {
+                    online_model.as_str()
+                };
                 let failure = GenerationFailure::new(
                     error,
-                    Some(settings.post_correction_base_url.as_str()),
-                    Some(settings.post_correction_primary_judge_model.as_str()),
+                    Some(effective_url),
+                    Some(effective_model),
                     settings.open_router_data_policy,
                 );
                 column = column.child(failure_details(&failure, cx));
