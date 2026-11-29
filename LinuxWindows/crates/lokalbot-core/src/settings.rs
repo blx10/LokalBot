@@ -106,6 +106,12 @@ pub struct Settings {
     pub openai_base_url: String,
     #[serde(rename = "openAIModel")]
     pub openai_model: String,
+    #[serde(
+        rename = "openAIContextTokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub openai_context_tokens: Option<u32>,
     pub open_router_data_policy: OpenRouterDataPolicy,
     #[serde(rename = "chatGPTPlanModel")]
     pub chatgpt_plan_model: String,
@@ -339,6 +345,7 @@ impl Default for Settings {
             ollama_model: String::new(),
             openai_base_url: "http://localhost:1234/v1".into(),
             openai_model: String::new(),
+            openai_context_tokens: None,
             open_router_data_policy: OpenRouterDataPolicy::PrivateOnly,
             chatgpt_plan_model: String::new(),
             claude_plan_model: String::new(),

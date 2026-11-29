@@ -543,7 +543,7 @@ fn prompt_size(think: &ThinkClient, text: &str) -> Result<PromptSize> {
     let native = think.token_count(text)?.map(|n| n as u32);
     let bytes = text.len() as u32;
     Ok(PromptSize {
-        upper: native.unwrap_or(bytes).max(1),
+        upper: native.unwrap_or(bytes.div_ceil(2)).max(1),
         planning: native.unwrap_or(bytes.div_ceil(3)).max(1),
     })
 }

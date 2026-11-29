@@ -244,6 +244,24 @@ impl<'a> Evidence<'a> {
         }
     }
 
+    fn roster_json_for(&self, units: &[Unit]) -> String {
+        let active: BTreeSet<&str> = units.iter().map(|u| u.speaker.as_str()).collect();
+        if active.is_empty() {
+            return self.roster_json.clone();
+        }
+        let roster_values: Vec<Value> = self
+            .speakers
+            .iter()
+            .filter(|(p, _)| active.contains(p.as_str()))
+            .map(|(p, key)| {
+                let person = &self.view.roster[key];
+                json!({"id": p, "identity": identity_label(person.identity), "name": person.name, "speaker_id": person.id})
+            })
+            .collect();
+        serde_json::to_string(&json::sort_keys(Value::Array(roster_values)))
+            .unwrap_or_else(|_| "[]".into())
+    }
+
     pub fn prompt(&self, units: &[Unit]) -> String {
         let commitments: BTreeSet<&str> = units
             .iter()
@@ -263,7 +281,7 @@ impl<'a> Evidence<'a> {
         let rows: Vec<String> = units.iter().map(Unit::line).collect();
         format!(
             "Speaker roster: {}{priority}\nEvidence rows are source|speaker|spoken text:\n{}",
-            self.roster_json,
+            self.roster_json_for(units),
             rows.join("\n")
         )
     }
@@ -987,5 +1005,17 @@ mod tests {
             spoken_due("March 2026", &BTreeSet::new(), Some("ship in March 2026")),
             "March 2026"
         );
+    }
+
+    #[test]
+    fn prompt_scopes_speaker_roster_to_active_units() {
+        let transcript = northwind();
+        let evidence = Evidence::new(View::new(&transcript, true), Uuid::nil(), true);
+        assert!(evidence.roster_json.contains("\"speaker_id\":\"me\""));
+        assert!(evidence.roster_json.contains("\"speaker_id\":\"them\""));
+
+        let first_slice_prompt = evidence.prompt(&evidence.units[..1]);
+        assert!(first_slice_prompt.contains("\"speaker_id\":\"them\""));
+        assert!(!first_slice_prompt.contains("\"speaker_id\":\"me\""));
     }
 }
