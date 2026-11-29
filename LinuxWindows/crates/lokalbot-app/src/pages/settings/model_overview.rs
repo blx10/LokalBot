@@ -440,17 +440,6 @@ impl SettingsPage {
             if multi_on && row.role == Role::Transcribe {
                 roles = self.append_multi_stt_transcribe_rows(roles, &settings, compact, cx);
             }
-            if (multi_on || settings.post_correction_enabled) && row.role == Role::Think {
-                roles = roles.row(
-                    "settings.postCorrection",
-                    settings_row::content_row(
-                        "settings.postCorrection",
-                        self.post_correction_form(&settings, cx).py(px(4.)),
-                        self.is_focused("settings.postCorrection"),
-                        cx,
-                    ),
-                );
-            }
         }
         sections.push(roles);
         sections.push(self.config_profile_section(cx));
@@ -488,6 +477,23 @@ impl SettingsPage {
                         )),
                         Some(online_summary(&settings)),
                         open(ModelsPage::Connections),
+                        cx,
+                    ),
+                )
+                .row(
+                    "settings.postCorrection",
+                    drill_row(
+                        "settings-models-more-post-correction",
+                        lokalbot_i18n::tr("Post-correction"),
+                        Some(lokalbot_i18n::tr(
+                            "Two-stage LLM repair after Multi-STT transcription",
+                        )),
+                        Some(if settings.post_correction_enabled {
+                            lokalbot_i18n::tr("On").to_string()
+                        } else {
+                            lokalbot_i18n::tr("Off").to_string()
+                        }),
+                        open(ModelsPage::PostCorrection),
                         cx,
                     ),
                 )
@@ -935,6 +941,8 @@ impl SettingsPage {
             .clone()
             .unwrap_or_else(|| data.library.paths().config_file());
         let path_display = active_path.display().to_string();
+        let open_path = active_path.clone();
+        let open_data = self.data.clone();
         let import_data = self.data.clone();
         let import_page = cx.entity();
         let export_data = self.data.clone();
@@ -968,6 +976,29 @@ impl SettingsPage {
                     .child(
                         h_flex()
                             .gap(px(8.))
+                            .child(
+                                Button::new("settings-config-open")
+                                    .outline()
+                                    .small()
+                                    .label(lokalbot_i18n::tr("Open"))
+                                    .on_click(move |_, _, cx| {
+                                        if let Err(err) =
+                                            lokalbot_platform::opener::open_path(&open_path)
+                                        {
+                                            let msg =
+                                                lokalbot_core::text::redact(&format!("{err:#}"));
+                                            open_data.update(cx, |data, cx| {
+                                                data.show_error(
+                                                    lokalbot_i18n::format(
+                                                        "Could not open config: {err}",
+                                                        &[("err", msg)],
+                                                    ),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
+                            )
                             .child(
                                 Button::new("settings-config-import")
                                     .outline()

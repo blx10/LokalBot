@@ -143,9 +143,7 @@ impl MeetingsPage {
         };
         player.seek(seconds);
         self.sync_player(cx);
-        if !player.is_playing() {
-            self.start(player.play(), cx);
-        }
+        self.start(player.play(), cx);
     }
 
     pub(super) fn play_excerpt(&mut self, start: f64, end: f64, cx: &mut Context<Self>) {
@@ -159,6 +157,9 @@ impl MeetingsPage {
         match self.player.clone() {
             Some(player) => {
                 player.seek(seconds);
+                if player.is_playing() {
+                    let _ = player.play();
+                }
                 self.sync_player(cx);
             }
             None => {
@@ -177,6 +178,7 @@ impl MeetingsPage {
     pub(super) fn activate_transcript_row(
         &mut self,
         start: f64,
+        stop_at: Option<f64>,
         click_count: usize,
         cx: &mut Context<Self>,
     ) {
@@ -187,7 +189,19 @@ impl MeetingsPage {
             }
             TranscriptClickAction::Play => {
                 if self.player.is_some() {
-                    self.play_from(start, cx);
+                    let fallback = self
+                        .doc
+                        .as_ref()
+                        .map_or(0.0, |d| d.meeting.duration_seconds());
+                    let (win_start, win_end, _) = self.active_bounds(fallback);
+                    if let Some(end) = stop_at
+                        .map(|e| e.min(win_end))
+                        .filter(|&e| e > start.max(win_start) + 0.001)
+                    {
+                        self.play_excerpt(start, end, cx);
+                    } else {
+                        self.play_from(start, cx);
+                    }
                 } else {
                     self.seek_to_time(start, cx);
                 }
@@ -201,6 +215,9 @@ impl MeetingsPage {
         };
         player
             .seek((player.position() + seconds).clamp(player.window_start(), player.window_end()));
+        if player.is_playing() {
+            let _ = player.play();
+        }
         self.sync_player(cx);
         cx.notify();
     }
@@ -523,6 +540,20 @@ pub(super) fn transcript_click_action(click_count: usize) -> TranscriptClickActi
     }
 }
 
+pub(super) fn transcript_segment_end(start: f64, end: f64, next_start: Option<f64>) -> Option<f64> {
+    if !start.is_finite() {
+        return None;
+    }
+    let row_end = end.is_finite().then_some(end).filter(|&e| e > start);
+    let next = next_start.filter(|n| n.is_finite() && *n > start);
+    match (row_end, next) {
+        (Some(e), Some(n)) => Some(e.min(n)),
+        (Some(e), None) => Some(e),
+        (None, Some(n)) => Some(n),
+        (None, None) => None,
+    }
+}
+
 pub(super) fn clamped_playhead(seconds: f64, start: f64, end: f64, raw: f64) -> (f64, f32) {
     let lo = start.min(end);
     let hi = start.max(end);
@@ -541,7 +572,9 @@ pub(super) fn clamped_playhead(seconds: f64, start: f64, end: f64, raw: f64) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{TranscriptClickAction, clamped_playhead, transcript_click_action};
+    use super::{
+        TranscriptClickAction, clamped_playhead, transcript_click_action, transcript_segment_end,
+    };
 
     #[test]
     fn clamped_playhead_clamps_to_active_bounds_and_normalizes_against_raw() {
@@ -562,5 +595,15 @@ mod tests {
         assert_eq!(transcript_click_action(1), TranscriptClickAction::Seek);
         assert_eq!(transcript_click_action(2), TranscriptClickAction::Play);
         assert_eq!(transcript_click_action(3), TranscriptClickAction::Play);
+    }
+
+    #[test]
+    fn transcript_segment_end_uses_earliest_valid_boundary() {
+        assert_eq!(transcript_segment_end(10.0, 14.0, Some(16.0)), Some(14.0));
+        assert_eq!(transcript_segment_end(10.0, 15.0, Some(13.5)), Some(13.5));
+        assert_eq!(transcript_segment_end(10.0, 14.0, None), Some(14.0));
+        assert_eq!(transcript_segment_end(10.0, 10.0, Some(13.0)), Some(13.0));
+        assert_eq!(transcript_segment_end(10.0, 10.0, None), None);
+        assert_eq!(transcript_segment_end(f64::NAN, 14.0, Some(16.0)), None);
     }
 }
