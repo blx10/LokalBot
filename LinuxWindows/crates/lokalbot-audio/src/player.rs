@@ -8,7 +8,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::Mutex;
 
 use crate::decode::TrackReader;
-use crate::output::{default_output_key, open_default_sink, should_reopen_on_error};
+use crate::output::{
+    default_output_key, format_sink_error, open_default_sink, should_reopen_on_error,
+};
 use crate::stretch::{SampleSource, Wsola};
 use crate::wav::SAMPLE_RATE;
 
@@ -300,7 +302,7 @@ impl Player {
                 let (sink, initial_key) = match open_for_state() {
                     Ok(opened) => opened,
                     Err(error) => {
-                        let _ = ready_tx.send(Err(error.to_string()));
+                        let _ = ready_tx.send(Err(format_sink_error(&error)));
                         return;
                     }
                 };
