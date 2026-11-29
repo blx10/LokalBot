@@ -1713,6 +1713,13 @@ impl Render for SettingsPage {
             if let Some(target) = self.pending_scroll.take()
                 && let Some(index) = sections.iter().position(|s| s.ids.contains(&target))
             {
+                if let Some(title) = sections[index].title {
+                    crate::ui::accordion::set_expanded(
+                        format!("settings:{category:?}:{title}"),
+                        true,
+                        cx,
+                    );
+                }
                 let index = index + leading;
                 self.scroll.scroll_to_item(index);
                 let scroll = self.scroll.clone();
@@ -1740,14 +1747,21 @@ impl Render for SettingsPage {
                         .child(header)
                         .child(settings_row::section(None, section.rows, cx))
                         .into_any_element(),
-                    None => settings_row::section(
-                        section
-                            .title
-                            .map(|key| SharedString::from(lokalbot_i18n::tr(key))),
-                        section.rows,
-                        cx,
-                    )
-                    .into_any_element(),
+                    None => match section.title {
+                        Some(key) if !section.rows.is_empty() => settings_row::collapsible_section(
+                            format!("settings:{category:?}:{key}"),
+                            SharedString::from(lokalbot_i18n::tr(key)),
+                            section.rows,
+                            cx,
+                        )
+                        .into_any_element(),
+                        other => settings_row::section(
+                            other.map(|key| SharedString::from(lokalbot_i18n::tr(key))),
+                            section.rows,
+                            cx,
+                        )
+                        .into_any_element(),
+                    },
                 };
                 reading_column()
                     .when(index == 0 && leading == 0, |this| this.pt(px(20.)))

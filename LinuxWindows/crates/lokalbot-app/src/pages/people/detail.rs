@@ -16,7 +16,8 @@ use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::action_row::{self, ThreadRowOptions};
 use crate::ui::section_panel::SectionPanelLead;
 use crate::ui::side_column::{
-    self, Disclosure, decision_row, label_chip, meeting_link_row, section_heading, side_block,
+    self, Disclosure, collapsible_section, collapsible_side_block, decision_row, label_chip,
+    meeting_link_row,
 };
 use crate::ui::{self, Ico};
 
@@ -156,15 +157,7 @@ impl PeoplePage {
 
     fn open_work(&self, person: &PersonProfile, cx: &mut Context<Self>) -> AnyElement {
         let first = model::first_name(person).to_string();
-        let mut column = v_flex().w_full().child(
-            section_heading(
-                lokalbot_i18n::tr("Open between you"),
-                Some(person.open_count()),
-                None,
-                cx,
-            )
-            .pb(px(6.)),
-        );
+        let mut column = v_flex().w_full();
         if !person.my_actions.is_empty() {
             column = column.child(self.owed(
                 lokalbot_i18n::fill(lokalbot_i18n::tr("You owe %@"), &[&first]),
@@ -187,7 +180,15 @@ impl PeoplePage {
                     )),
             );
         }
-        column.into_any_element()
+        collapsible_section(
+            "people:open-between-you",
+            lokalbot_i18n::tr("Open between you"),
+            Some(person.open_count()),
+            None,
+            column,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn owed(
@@ -244,18 +245,21 @@ impl PeoplePage {
             .truncate()
             .into_any_element()
         });
-        v_flex()
-            .w_full()
-            .gap(px(9.))
-            .child(section_heading(title, None, link, cx))
-            .children(
+        collapsible_section(
+            "people:last-time",
+            title,
+            None,
+            link,
+            v_flex().w_full().gap(px(9.)).children(
                 person
                     .recent_notes
                     .iter()
                     .enumerate()
                     .map(|(index, point)| self.note_point(index, point, cx)),
-            )
-            .into_any_element()
+            ),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn note_point(
@@ -340,15 +344,12 @@ impl PeoplePage {
                 )
             })
             .collect::<Vec<_>>();
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .child(
-                section_heading(lokalbot_i18n::tr("Decided together"), Some(total), None, cx)
-                    .pb(px(4.)),
-            )
-            .children(rows)
-            .when(hidden > 0, |this| {
+        collapsible_section(
+            "people:decisions",
+            lokalbot_i18n::tr("Decided together"),
+            Some(total),
+            None,
+            v_flex().w_full().gap(px(2.)).children(rows).when(hidden > 0, |this| {
                 let expanded = self.shows_all_decisions;
                 this.child(div().pl(px(24.)).pt(px(4.)).child(more_link(
                     "person-decisions-more",
@@ -357,44 +358,54 @@ impl PeoplePage {
                     |page, _| page.shows_all_decisions = !page.shows_all_decisions,
                     cx,
                 )))
-            })
-            .into_any_element()
+            }),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn projects(&self, person: &PersonProfile, cx: &mut Context<Self>) -> AnyElement {
         let lb = cx.lb().clone();
-        side_block(lokalbot_i18n::tr("Projects"), None, cx)
-            .children(person.project_links.iter().map(|project| {
-                let target = project.id.clone();
-                let data = self.data.clone();
-                h_flex()
-                    .gap(px(8.))
-                    .items_baseline()
-                    .child(
-                        ui::profile::link(
-                            SharedString::from(format!("person-project-{}", project.id)),
-                            project.name.clone(),
-                            move |_, cx| {
-                                let target = target.clone();
-                                data.update(cx, |data, cx| data.open_project(target, cx));
-                            },
-                            cx,
+        collapsible_side_block(
+            "people:projects",
+            lokalbot_i18n::tr("Projects"),
+            None,
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .children(person.project_links.iter().map(|project| {
+                    let target = project.id.clone();
+                    let data = self.data.clone();
+                    h_flex()
+                        .gap(px(8.))
+                        .items_baseline()
+                        .child(
+                            ui::profile::link(
+                                SharedString::from(format!("person-project-{}", project.id)),
+                                project.name.clone(),
+                                move |_, cx| {
+                                    let target = target.clone();
+                                    data.update(cx, |data, cx| data.open_project(target, cx));
+                                },
+                                cx,
+                            )
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ty::BODY),
                         )
-                        .min_w_0()
-                        .truncate()
-                        .text_size(ty::BODY),
-                    )
-                    .when(!project.is_tracked, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .text_size(ty::SECONDARY)
-                                .text_color(lb.text_secondary)
-                                .child(lokalbot_i18n::tr("suggested")),
-                        )
-                    })
-            }))
-            .into_any_element()
+                        .when(!project.is_tracked, |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text_secondary)
+                                    .child(lokalbot_i18n::tr("suggested")),
+                            )
+                        })
+                })),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn meetings(
@@ -411,28 +422,32 @@ impl PeoplePage {
             model::VISIBLE_SERIES
         };
         let expanded = self.shows_all_series;
-        side_block(
+        collapsible_side_block(
+            "people:meetings",
             lokalbot_i18n::tr("Meetings"),
             Some(person.meeting_count()),
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .child(
+                    v_flex().w_full().children(
+                        series
+                            .iter()
+                            .take(shown)
+                            .map(|item| self.series_row(item, now, cx)),
+                    ),
+                )
+                .when(hidden > 0, |this| {
+                    this.child(more_link(
+                        "person-meetings-more",
+                        expanded,
+                        hidden,
+                        |page, _| page.shows_all_series = !page.shows_all_series,
+                        cx,
+                    ))
+                }),
             cx,
         )
-        .child(
-            v_flex().w_full().children(
-                series
-                    .iter()
-                    .take(shown)
-                    .map(|item| self.series_row(item, now, cx)),
-            ),
-        )
-        .when(hidden > 0, |this| {
-            this.child(more_link(
-                "person-meetings-more",
-                expanded,
-                hidden,
-                |page, _| page.shows_all_series = !page.shows_all_series,
-                cx,
-            ))
-        })
         .into_any_element()
     }
 
@@ -509,28 +524,31 @@ impl PeoplePage {
 
     fn names(&self, person: &PersonProfile, cx: &mut Context<Self>) -> AnyElement {
         let lb = cx.lb().clone();
-        side_block(lokalbot_i18n::tr("Names"), None, cx)
-            .child(
-                h_flex()
-                    .gap(px(7.))
-                    .items_start()
-                    .child(div().flex_none().pt(px(2.)).child(ui::icon(
-                        Ico::User,
-                        px(13.),
-                        lb.text_secondary,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.text)
-                            .child(ui::text::paragraph(lokalbot_i18n::fill(
-                                lokalbot_i18n::tr("Also appears as %@"),
-                                &[&person.other_names.join(", ")],
-                            ))),
-                    ),
-            )
-            .into_any_element()
+        collapsible_side_block(
+            "people:names",
+            lokalbot_i18n::tr("Names"),
+            None,
+            h_flex()
+                .gap(px(7.))
+                .items_start()
+                .child(div().flex_none().pt(px(2.)).child(ui::icon(
+                    Ico::User,
+                    px(13.),
+                    lb.text_secondary,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.text)
+                        .child(ui::text::paragraph(lokalbot_i18n::fill(
+                            lokalbot_i18n::tr("Also appears as %@"),
+                            &[&person.other_names.join(", ")],
+                        ))),
+                ),
+            cx,
+        )
+        .into_any_element()
     }
 }

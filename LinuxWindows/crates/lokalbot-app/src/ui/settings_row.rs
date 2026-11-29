@@ -44,6 +44,73 @@ pub fn section(title: Option<SharedString>, rows: Vec<AnyElement>, cx: &App) -> 
         .child(panel)
 }
 
+pub fn collapsible_section(
+    key: impl Into<String>,
+    title: SharedString,
+    rows: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
+    let key = key.into();
+    let lb = cx.lb();
+    let expanded = super::accordion::is_expanded(&key, true, cx);
+    let hover = lb.hover;
+    let count = rows.len();
+    let toggle_key = key.clone();
+
+    let mut panel = v_flex()
+        .w_full()
+        .rounded(metric::GROUP_RADIUS)
+        .bg(lb.group_fill)
+        .border_1()
+        .border_color(lb.group_stroke)
+        .child(
+            h_flex()
+                .id(SharedString::from(format!("settings-sec-{key}")))
+                .w_full()
+                .min_h(metric::PANEL_HEADER_HEIGHT)
+                .px(px(14.))
+                .py(px(8.))
+                .gap(px(8.))
+                .items_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .when(expanded && count > 0, |this| {
+                    this.rounded_t(metric::GROUP_RADIUS - px(1.))
+                })
+                .when(!expanded || count == 0, |this| {
+                    this.rounded(metric::GROUP_RADIUS - px(1.))
+                })
+                .child(icon(
+                    super::accordion::chevron(expanded),
+                    px(14.),
+                    lb.supporting,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(ty::SECTION)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(lb.text)
+                        .child(title),
+                )
+                .child(div().flex_1())
+                .on_click(move |_, window, cx| {
+                    super::accordion::toggle(toggle_key.clone(), true, window, cx);
+                }),
+        );
+
+    if expanded && count > 0 {
+        panel = panel.child(div().w_full().h(px(1.)).bg(lb.separator));
+        for (index, row) in rows.into_iter().enumerate() {
+            panel = panel.child(row);
+            if index + 1 < count {
+                panel = panel.child(div().mx(px(14.)).h(px(1.)).bg(lb.separator));
+            }
+        }
+    }
+    panel
+}
+
 pub fn label(title: impl Into<SharedString>, help: Option<SharedString>, cx: &App) -> Div {
     let lb = cx.lb();
     v_flex()

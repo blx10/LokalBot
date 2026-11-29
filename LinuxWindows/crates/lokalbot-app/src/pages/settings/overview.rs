@@ -110,13 +110,15 @@ impl SettingsPage {
                     .px(metric::DETAIL_PADDING)
                     .gap(metric::SECTION_SPACING)
                     .child(settings_row::section(None, first, cx))
-                    .child(settings_row::section(
-                        Some(lokalbot_i18n::tr("Your data").into()),
+                    .child(settings_row::collapsible_section(
+                        "settings:overview:your-data",
+                        lokalbot_i18n::tr("Your data").into(),
                         data_rows,
                         cx,
                     ))
-                    .child(settings_row::section(
-                        Some(lokalbot_i18n::tr("Keyboard shortcuts").into()),
+                    .child(settings_row::collapsible_section(
+                        "settings:overview:keyboard-shortcuts",
+                        lokalbot_i18n::tr("Keyboard shortcuts").into(),
                         shortcuts,
                         cx,
                     ))
