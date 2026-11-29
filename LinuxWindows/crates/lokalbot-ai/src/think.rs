@@ -200,6 +200,7 @@ enum Backend {
         api_key: Option<String>,
         dialect: Dialect,
         data_policy: OpenRouterDataPolicy,
+        configured_context_tokens: Option<u32>,
     },
     Ollama {
         base: String,
@@ -351,6 +352,9 @@ impl ThinkClient {
                         model: settings.openai_model.trim().to_string(),
                         api_key: None,
                         data_policy: settings.open_router_data_policy,
+                        configured_context_tokens: settings
+                            .openai_context_tokens
+                            .filter(|&n| n > 0),
                     }
                 }
             }
@@ -419,6 +423,7 @@ impl ThinkClient {
                 api_key: Some(token.to_string()),
                 dialect: Dialect::LlamaServer,
                 data_policy: OpenRouterDataPolicy::PrivateOnly,
+                configured_context_tokens: None,
             },
             ReasoningLevel::Automatic,
         )
@@ -450,6 +455,7 @@ impl ThinkClient {
                 model: model.to_string(),
                 api_key,
                 data_policy: OpenRouterDataPolicy::PrivateOnly,
+                configured_context_tokens: None,
             },
             ReasoningLevel::Automatic,
         ))
@@ -602,6 +608,18 @@ impl ThinkClient {
         let mut backend = self.inner.backend.clone();
         if let Backend::Server { data_policy, .. } = &mut backend {
             *data_policy = policy;
+        }
+        self.rebuilt(backend, self.inner.level)
+    }
+
+    pub fn with_context_tokens(self, context_tokens: Option<u32>) -> Self {
+        let mut backend = self.inner.backend.clone();
+        if let Backend::Server {
+            configured_context_tokens,
+            ..
+        } = &mut backend
+        {
+            *configured_context_tokens = context_tokens.filter(|&n| n > 0);
         }
         self.rebuilt(backend, self.inner.level)
     }
@@ -807,13 +825,14 @@ impl ThinkClient {
                     model,
                     api_key,
                     dialect,
+                    configured_context_tokens,
                     ..
-                } => discover_context(base, model, api_key.as_deref(), *dialect).unwrap_or(
-                    match dialect {
+                } => discover_context(base, model, api_key.as_deref(), *dialect)
+                    .or_else(|| configured_context_tokens.filter(|&n| n > 0))
+                    .unwrap_or(match dialect {
                         Dialect::LlamaServer => BUILT_IN_CONTEXT_TOKENS,
                         _ => FALLBACK_CONTEXT_TOKENS,
-                    },
-                ),
+                    }),
                 Backend::Anthropic(engine) => {
                     engine.discover_context().unwrap_or(FALLBACK_CONTEXT_TOKENS)
                 }
@@ -941,6 +960,7 @@ impl ThinkClient {
                 api_key,
                 dialect,
                 data_policy,
+                ..
             } => {
                 let body = with_data_policy(
                     chat_body(
@@ -1045,6 +1065,7 @@ impl ThinkClient {
                 api_key,
                 dialect,
                 data_policy,
+                ..
             } => {
                 let body = with_data_policy(
                     chat_body(
@@ -1392,6 +1413,9 @@ impl ReasoningSupport {
                     }
                     return Self::common();
                 }
+                if is_qwen_thinking_model(&name) {
+                    return Self::new(&[Off, Low, Medium, High], Some(High));
+                }
                 Self::family(&name).unwrap_or_else(Self::common)
             }
         }
@@ -1574,6 +1598,12 @@ pub fn reasoning_template_takes_effort(settings: &Settings) -> bool {
             .is_some_and(|entry| ReasoningSupport::built_in(entry).template_takes_effort)
 }
 
+fn is_qwen_thinking_model(model: &str) -> bool {
+    let lower = model.trim().to_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    base.starts_with("qwen3") || base.starts_with("qwq")
+}
+
 fn is_openai_reasoning_model(model: &str) -> bool {
     let name = model.to_lowercase();
     name.starts_with("o1")
@@ -1650,7 +1680,10 @@ pub(crate) fn chat_body(
             if let Some(t) = temperature {
                 body["temperature"] = json!(t);
             }
-            if let Some(level) = level {
+            if is_qwen_thinking_model(model) && (off || level == Some(ReasoningLevel::Off)) {
+                body["chat_template_kwargs"] = json!({"enable_thinking": false});
+                body["extra_body"] = json!({"chat_template_kwargs": {"enable_thinking": false}});
+            } else if let Some(level) = level {
                 body["reasoning_effort"] = json!(effort_value(level));
             }
         }
@@ -4355,5 +4388,121 @@ mod tests {
         }
         out.push_str(&filter.finish());
         assert_eq!(out, "Hello");
+    }
+
+    #[test]
+    fn generic_qwen_thinking_models_disable_thinking_without_reasoning_effort() {
+        use ReasoningLevel::*;
+        let support = ReasoningSupport::known(
+            Dialect::Generic,
+            "https://llm.example.local/v1",
+            "Qwen/Qwen3.8-27B",
+        );
+        assert_eq!(support, ReasoningSupport::new(&[Off, Low, Medium, High], Some(High)));
+        assert_eq!(
+            support.request_level(Automatic, TaskReasoning::Off),
+            Some(Off)
+        );
+        assert_eq!(
+            support.request_level(Automatic, TaskReasoning::ModelDefault),
+            None
+        );
+
+        let off_req = ChatRequest::new("s", "u").reasoning(TaskReasoning::Off);
+        let body = chat_body(
+            Dialect::Generic,
+            "Qwen/Qwen3.8-27B",
+            &off_req,
+            support.request_reasoning(Automatic, &off_req),
+            &[],
+        );
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(false));
+        assert_eq!(
+            body["extra_body"]["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
+        assert!(body.get("reasoning_effort").is_none());
+
+        let explicit_off = chat_body(
+            Dialect::Generic,
+            "Qwen/Qwen3.8-27B",
+            &ChatRequest::new("s", "u"),
+            RequestReasoning {
+                level: Some(Off),
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(
+            explicit_off["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
+        assert_eq!(
+            explicit_off["extra_body"]["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
+        assert!(explicit_off.get("reasoning_effort").is_none());
+
+        let non_thinking = chat_body(
+            Dialect::Generic,
+            "Qwen/Qwen2.5-72B-Instruct",
+            &ChatRequest::new("s", "u"),
+            RequestReasoning {
+                level: Some(Off),
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(non_thinking["reasoning_effort"], json!("none"));
+        assert!(non_thinking.get("chat_template_kwargs").is_none());
+        assert!(non_thinking.get("extra_body").is_none());
+    }
+
+    #[test]
+    fn configured_context_tokens_acts_as_fallback_when_models_omits_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain_server = StubServer::start(|req| {
+            if req.path == "/v1/models" {
+                Reply::Json(200, json!({"data": [{"id": "Qwen/Qwen3.8-27B"}]}))
+            } else {
+                Reply::Text(404, "not found".into())
+            }
+        });
+        let mut settings = Settings {
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: plain_server.url("/v1"),
+            openai_model: "Qwen/Qwen3.8-27B".into(),
+            openai_context_tokens: Some(65_536),
+            ..Settings::default()
+        };
+        let runtime = RuntimeManager::new(lokalbot_core::LibraryPaths::new(dir.path()), &settings);
+        let client = ThinkClient::new(&runtime, &settings).unwrap();
+        assert_eq!(client.context_tokens(), 65_536);
+
+        let rich_server = StubServer::start(|req| {
+            if req.path == "/v1/models" {
+                Reply::Json(
+                    200,
+                    json!({"data": [{"id": "Qwen/Qwen3.8-27B", "max_model_len": 131_072}]}),
+                )
+            } else {
+                Reply::Text(404, "not found".into())
+            }
+        });
+        settings.openai_base_url = rich_server.url("/v1");
+        let rich_client = ThinkClient::new(&runtime, &settings).unwrap();
+        assert_eq!(rich_client.context_tokens(), 131_072);
+
+        let default_server = StubServer::start(|req| {
+            if req.path == "/v1/models" {
+                Reply::Json(200, json!({"data": [{"id": "Qwen/Qwen3.8-27B"}]}))
+            } else {
+                Reply::Text(404, "not found".into())
+            }
+        });
+        settings.openai_base_url = default_server.url("/v1");
+        settings.openai_context_tokens = None;
+        let default_client = ThinkClient::new(&runtime, &settings).unwrap();
+        assert_eq!(default_client.context_tokens(), FALLBACK_CONTEXT_TOKENS);
     }
 }

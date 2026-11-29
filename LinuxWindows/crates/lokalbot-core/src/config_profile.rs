@@ -126,6 +126,8 @@ pub struct ThinkConfig {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
     pub disable_local_llama_server: bool,
 }
 
@@ -136,6 +138,7 @@ impl Default for ThinkConfig {
             base_url: String::new(),
             api_key: String::new(),
             model: "Qwen3.8-27B".into(),
+            context_tokens: None,
             disable_local_llama_server: false,
         }
     }
@@ -148,6 +151,7 @@ impl fmt::Debug for ThinkConfig {
             .field("base_url", &self.base_url)
             .field("api_key", &mask_api_key(&self.api_key))
             .field("model", &self.model)
+            .field("context_tokens", &self.context_tokens)
             .field(
                 "disable_local_llama_server",
                 &self.disable_local_llama_server,
@@ -361,6 +365,9 @@ impl ConfigProfile {
             bail!("unsupported think.backend '{}'", self.think.backend);
         }
         validate_url_if_present("think.base_url", &self.think.base_url)?;
+        if self.think.context_tokens == Some(0) {
+            bail!("think.context_tokens must be at least 1");
+        }
         Ok(())
     }
 
@@ -519,6 +526,7 @@ impl ConfigProfile {
                     settings.openai_base_url = think_base.to_string();
                 }
                 settings.openai_model = think_model.to_string();
+                settings.openai_context_tokens = self.think.context_tokens.filter(|&n| n > 0);
             }
             Some("ollama") => {
                 settings.summarizer_backend = SummarizerBackend::Ollama;
@@ -592,6 +600,7 @@ impl ConfigProfile {
             SummarizerBackend::OpenAICompatible => {
                 self.think.base_url = settings.openai_base_url.clone();
                 self.think.model = settings.openai_model.clone();
+                self.think.context_tokens = settings.openai_context_tokens.filter(|&n| n > 0);
             }
             _ => {}
         }
@@ -1049,5 +1058,32 @@ disable_local_llama_server = true
         assert!(!tx.contains_key("saveAuditLog"));
         assert!(!tx.contains_key("postCorrection"));
         assert_eq!(tx.get("unrelatedNote"), Some(&serde_json::json!("keep")));
+    }
+
+    #[test]
+    fn think_context_tokens_round_trips_and_rejects_zero() {
+        let raw = r#"
+schema_version = 1
+
+[think]
+backend = "openai_compatible"
+base_url = "https://llm.example.local/v1"
+model = "Qwen/Qwen3.8-27B"
+context_tokens = 65536
+"#;
+        let parsed: ConfigProfile = toml::from_str(raw).unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(parsed.think.context_tokens, Some(65_536));
+
+        let mut settings = Settings::default();
+        parsed.apply_to_settings(&mut settings);
+        assert_eq!(settings.openai_context_tokens, Some(65_536));
+
+        let synced = ConfigProfile::from_settings(&settings, None);
+        assert_eq!(synced.think.context_tokens, Some(65_536));
+
+        let mut invalid = parsed;
+        invalid.think.context_tokens = Some(0);
+        assert!(invalid.validate().is_err());
     }
 }

@@ -412,6 +412,7 @@ pub struct ModelsState {
     pub(super) plans: super::plans::PlansState,
     openai_url: Entity<InputState>,
     openai_model: Entity<InputState>,
+    openai_context_tokens: Entity<InputState>,
     api_key: Entity<InputState>,
     think_config_key: Entity<InputState>,
     think_config_key_dirty: bool,
@@ -464,6 +465,15 @@ impl ModelsState {
             openai_model: field(
                 "Provider model identifier",
                 &settings.openai_model,
+                window,
+                cx,
+            ),
+            openai_context_tokens: field(
+                "Optional, e.g. 65536",
+                &settings
+                    .openai_context_tokens
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
                 window,
                 cx,
             ),
@@ -534,6 +544,7 @@ impl ModelsState {
         let mut subscriptions: Vec<Subscription> = [
             &state.openai_url,
             &state.openai_model,
+            &state.openai_context_tokens,
             &state.ollama_url,
             &state.ollama_model,
         ]
@@ -692,6 +703,13 @@ impl ModelsState {
                 super::sync_input(input, after, window, cx);
             }
         }
+        if old.openai_context_tokens != new.openai_context_tokens {
+            let text = new
+                .openai_context_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            super::sync_input(&self.openai_context_tokens, &text, window, cx);
+        }
         let old_critics = old.post_correction_support_critic_models.join(", ");
         let new_critics = new.post_correction_support_critic_models.join(", ");
         if old_critics != new_critics {
@@ -729,6 +747,16 @@ impl ModelsState {
         )
     }
 
+    fn draft_openai_context_tokens(&self, cx: &App) -> Option<u32> {
+        self.openai_context_tokens
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+    }
+
     fn has_changes(&self, settings: &Settings, cx: &App) -> bool {
         let (url, model) = self.draft(cx);
         match self.connection {
@@ -738,6 +766,7 @@ impl ModelsState {
             SummarizerBackend::OpenAICompatible => {
                 url != settings.openai_base_url
                     || model != settings.openai_model
+                    || self.draft_openai_context_tokens(cx) != settings.openai_context_tokens
                     || self.think_config_key_dirty
             }
             SummarizerBackend::BuiltIn
@@ -1375,6 +1404,19 @@ impl SettingsPage {
                 .child(
                     v_flex()
                         .gap(px(5.))
+                        .child(field(
+                            lokalbot_i18n::tr("Context limit (tokens)"),
+                            &self.models.openai_context_tokens,
+                            cx,
+                        ))
+                        .child(settings_row::help(
+                            lokalbot_i18n::tr("Optional fallback used only when the server's /models endpoint does not report a context limit."),
+                            cx,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .gap(px(5.))
                         .child(div().text_size(ty::BODY).text_color(lb.text).child(crate::ui::text::paragraph(lokalbot_i18n::tr("Config API key"))))
                         .child(
                             h_flex()
@@ -1849,6 +1891,7 @@ impl SettingsPage {
 
     fn save_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (url, model) = self.models.draft(cx);
+        let context_tokens = self.models.draft_openai_context_tokens(cx);
         let ollama = self.models.connection == SummarizerBackend::Ollama;
         let raw_cfg_key = self.models.think_config_key.read(cx).value().to_string();
         let dirty = self.models.think_config_key_dirty;
@@ -1863,6 +1906,7 @@ impl SettingsPage {
                     } else {
                         s.openai_base_url = url;
                         s.openai_model = model;
+                        s.openai_context_tokens = context_tokens;
                         let resolved = resolve_masked_api_key_edit(
                             &profile.think.api_key,
                             &raw_cfg_key,
@@ -1877,6 +1921,14 @@ impl SettingsPage {
                 cx,
             );
         });
+        if !ollama {
+            let normalized = context_tokens.map(|n| n.to_string()).unwrap_or_default();
+            if self.models.openai_context_tokens.read(cx).value().trim() != normalized {
+                self.models.openai_context_tokens.update(cx, |field, cx| {
+                    field.set_value(normalized, window, cx);
+                });
+            }
+        }
         if !ollama && !dirty && raw_cfg_key.trim().is_empty() && !restored_key.is_empty() {
             self.models.think_config_key.update(cx, |field, cx| {
                 field.set_value(lokalbot_core::text::API_KEY_MASK, window, cx);
