@@ -118,6 +118,7 @@ pub struct MeetingsPage {
     pending_reveal: bool,
     recap_expanded: bool,
     full_notes_expanded: bool,
+    speakers_expanded: bool,
     transcript_state: ListState,
     find: FindBar,
     notes: NotesEditor,
@@ -289,6 +290,7 @@ impl MeetingsPage {
             pending_reveal: false,
             recap_expanded: false,
             full_notes_expanded: false,
+            speakers_expanded: false,
             transcript_state: ListState::new(0, ListAlignment::Top, px(600.)),
             find: FindBar {
                 scroll: gpui_kit::ScrollHandle::new(),
@@ -506,6 +508,7 @@ impl MeetingsPage {
         self.focus_at = None;
         self.recap_expanded = false;
         self.full_notes_expanded = false;
+        self.speakers_expanded = false;
         self.playhead = 0.;
         self.speed = self
             .playback_memory

@@ -4,7 +4,8 @@ use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, hsla, point, px,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, hsla, point, px,
 };
 
 use super::{Ico, icon};
@@ -262,83 +263,115 @@ pub fn panel_link(
 impl RenderOnce for SectionPanel {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lb = cx.lb().clone();
-        let expanded = self.disclosure.as_ref().is_none_or(|d| d.expanded);
-        let title = self.render_title(cx);
-        let header: AnyElement = match self.disclosure.take() {
-            Some(disclosure) => {
-                let chevron = if disclosure.expanded {
-                    Ico::ChevronDown
-                } else if lokalbot_i18n::current().rtl {
-                    Ico::ChevronLeft
-                } else {
-                    Ico::ChevronRight
-                };
-                let toggle = disclosure.on_toggle;
-                Button::new(ElementId::NamedChild(
-                    std::sync::Arc::new(self.id.clone()),
-                    "disclosure".into(),
-                ))
-                .ghost()
-                .w_full()
-                .h_auto()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_h(metric::PANEL_HEADER_HEIGHT)
-                        .pl(metric::PANEL_INSET - px(12.))
-                        .gap(px(8.))
-                        .items_center()
-                        .child(div().w(px(18.)).flex().justify_center().child(icon(
-                            chevron,
-                            px(14.),
-                            lb.supporting,
-                        )))
-                        .child(title)
-                        .child(div().flex_1()),
+        let has_body = !self.body.is_empty();
+        let has_footer = !self.footer.is_empty();
+        let (expanded, toggle_handler): (bool, Option<Handler>) = match self.disclosure.take() {
+            Some(disclosure) => (disclosure.expanded, Some(disclosure.on_toggle)),
+            None if has_body || has_footer => {
+                let key = format!("section-panel:{:?}", self.id);
+                let expanded = super::accordion::is_expanded(&key, true, cx);
+                (
+                    expanded,
+                    Some(Box::new(move |window, cx| {
+                        super::accordion::toggle(key.clone(), true, window, cx);
+                    })),
                 )
-                .on_click(move |_, window, cx| toggle(window, cx))
-                .into_any_element()
             }
-            None => h_flex()
-                .w_full()
-                .min_h(metric::PANEL_HEADER_HEIGHT)
-                .pl(metric::PANEL_INSET)
-                .pr(metric::PANEL_INSET - px(4.))
-                .py(px(6.))
-                .gap(px(8.))
-                .items_center()
-                .when_some(self.icon, |this, name| {
-                    this.child(
+            None => (true, None),
+        };
+        let title = self.render_title(cx);
+        let trailing = self.trailing.take();
+        let hover = lb.hover;
+        let header_content = h_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h(metric::PANEL_HEADER_HEIGHT)
+            .py(px(6.))
+            .gap(px(8.))
+            .items_center()
+            .when(toggle_handler.is_some(), |this| {
+                this.pl(metric::PANEL_INSET - px(4.))
+                    .pr(px(8.))
+                    .child(
                         div()
-                            .w(px(18.))
+                            .w(px(16.))
                             .flex_none()
                             .flex()
                             .justify_center()
-                            .child(icon(name, px(15.), lb.accent_text)),
+                            .child(icon(
+                                super::accordion::chevron(expanded),
+                                px(14.),
+                                lb.supporting,
+                            )),
                     )
+            })
+            .when(toggle_handler.is_none(), |this| {
+                this.pl(metric::PANEL_INSET).pr(px(8.))
+            })
+            .when_some(self.icon, |this, name| {
+                this.child(
+                    div()
+                        .w(px(18.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(icon(name, px(15.), lb.accent_text)),
+                )
+            })
+            .child(title)
+            .when_some(self.count, |this, count| this.child(count_pill(count, cx)))
+            .when_some(self.alert.clone(), |this, alert| {
+                this.child(pill(alert, PillTone::Overdue, cx))
+            })
+            .when_some(self.status.clone(), |this, (text, tone)| {
+                this.child(pill(text, tone, cx))
+            })
+            .child(div().flex_1().min_w(px(8.)));
+
+        let left_header: AnyElement = match toggle_handler {
+            Some(toggle) => header_content
+                .id(ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    "disclosure".into(),
+                ))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .when(expanded && (has_body || has_footer), |this| {
+                    this.rounded_t(metric::GROUP_RADIUS - px(1.))
                 })
-                .child(title)
-                .when_some(self.count, |this, count| this.child(count_pill(count, cx)))
-                .when_some(self.alert.clone(), |this, alert| {
-                    this.child(pill(alert, PillTone::Overdue, cx))
+                .when(!expanded || (!has_body && !has_footer), |this| {
+                    this.rounded(metric::GROUP_RADIUS - px(1.))
                 })
-                .when_some(self.status.clone(), |this, (text, tone)| {
-                    this.child(pill(text, tone, cx))
-                })
-                .child(div().flex_1().min_w(px(8.)))
-                .when_some(self.trailing.take(), |this, (id, label, on_click)| {
-                    this.child(div().flex_none().child(panel_link(
-                        id,
-                        label,
-                        move |window, cx| on_click(window, cx),
-                        cx,
-                    )))
-                })
+                .on_click(move |_, window, cx| toggle(window, cx))
                 .into_any_element(),
+            None => header_content.into_any_element(),
         };
 
-        let has_body = !self.body.is_empty();
-        let has_footer = !self.footer.is_empty();
+        let header = h_flex()
+            .w_full()
+            .min_h(metric::PANEL_HEADER_HEIGHT)
+            .items_center()
+            .when(expanded && (has_body || has_footer), |this| {
+                this.rounded_t(metric::GROUP_RADIUS - px(1.))
+            })
+            .when(!expanded || (!has_body && !has_footer), |this| {
+                this.rounded(metric::GROUP_RADIUS - px(1.))
+            })
+            .child(left_header)
+            .when_some(trailing, |this, (id, label, on_click)| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .pr(metric::PANEL_INSET - px(4.))
+                        .child(panel_link(
+                            id,
+                            label,
+                            move |window, cx| on_click(window, cx),
+                            cx,
+                        )),
+                )
+            });
+
         let body: Vec<AnyElement> = self
             .body
             .into_iter()

@@ -22,7 +22,9 @@ use crate::state::AppEvent;
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::action_row::{self, ThreadRowOptions};
 use crate::ui::section_panel::SectionPanelLead;
-use crate::ui::side_column::{self, decision_row, label_chip, section_heading, side_block};
+use crate::ui::side_column::{
+    self, collapsible_section, collapsible_side_block, decision_row, label_chip,
+};
 use crate::ui::{self, Ico, profile};
 use lokalbot_i18n::fill;
 
@@ -519,19 +521,15 @@ impl ProjectsPage {
 
     fn my_actions(&self, project: &ProjectProfile, cx: &mut Context<Self>) -> AnyElement {
         let threads: Vec<&ActionThread> = project.my_actions.iter().collect();
-        v_flex()
-            .w_full()
-            .child(
-                section_heading(
-                    lokalbot_i18n::tr("Your actions"),
-                    Some(threads.len()),
-                    None,
-                    cx,
-                )
-                .pb(px(2.)),
-            )
-            .child(self.thread_rows(&threads, "project-mine", false, cx))
-            .into_any_element()
+        collapsible_section(
+            "projects:my-actions",
+            lokalbot_i18n::tr("Your actions"),
+            Some(threads.len()),
+            None,
+            self.thread_rows(&threads, "project-mine", false, cx),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn others_actions(
@@ -555,27 +553,25 @@ impl ProjectsPage {
         };
         let expanded = self.shows_all_others;
         Some(
-            v_flex()
-                .w_full()
-                .child(
-                    section_heading(
-                        lokalbot_i18n::tr("Waiting on others"),
-                        Some(total),
-                        None,
-                        cx,
-                    )
-                    .pb(px(2.)),
-                )
-                .child(self.thread_rows(&shown, "project-others", true, cx))
-                .when(hidden > 0, |this| {
-                    this.child(div().pt(px(4.)).child(more_link(
-                        "project-others-more",
-                        show_more(expanded, hidden),
-                        |page| page.shows_all_others = !page.shows_all_others,
-                        cx,
-                    )))
-                })
-                .into_any_element(),
+            collapsible_section(
+                "projects:others-actions",
+                lokalbot_i18n::tr("Waiting on others"),
+                Some(total),
+                None,
+                v_flex()
+                    .w_full()
+                    .child(self.thread_rows(&shown, "project-others", true, cx))
+                    .when(hidden > 0, |this| {
+                        this.child(div().pt(px(4.)).child(more_link(
+                            "project-others-more",
+                            show_more(expanded, hidden),
+                            |page| page.shows_all_others = !page.shows_all_others,
+                            cx,
+                        )))
+                    }),
+                cx,
+            )
+            .into_any_element(),
         )
     }
 
@@ -604,20 +600,15 @@ impl ProjectsPage {
                 )
             })
             .collect();
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .child(
-                section_heading(
-                    lokalbot_i18n::tr("Decisions"),
-                    Some(project.decisions.len()),
-                    None,
-                    cx,
-                )
-                .pb(px(4.)),
-            )
-            .children(rows)
-            .into_any_element()
+        collapsible_section(
+            "projects:decisions",
+            lokalbot_i18n::tr("Decisions"),
+            Some(project.decisions.len()),
+            None,
+            v_flex().w_full().gap(px(2.)).children(rows),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn meetings(
@@ -725,19 +716,25 @@ impl ProjectsPage {
             .collect();
         let expanded = self.shows_all_meetings;
         Some(
-            v_flex()
-                .w_full()
-                .child(section_heading(title.to_string(), Some(total), None, cx).pb(px(2.)))
-                .child(profile::divided(rows, cx))
-                .when(hidden > 0, |this| {
-                    this.child(div().pt(px(6.)).child(more_link(
-                        "project-meetings-more",
-                        model::show_all(expanded, total),
-                        |page| page.shows_all_meetings = !page.shows_all_meetings,
-                        cx,
-                    )))
-                })
-                .into_any_element(),
+            collapsible_section(
+                "projects:meetings",
+                title.to_string(),
+                Some(total),
+                None,
+                v_flex()
+                    .w_full()
+                    .child(profile::divided(rows, cx))
+                    .when(hidden > 0, |this| {
+                        this.child(div().pt(px(6.)).child(more_link(
+                            "project-meetings-more",
+                            model::show_all(expanded, total),
+                            |page| page.shows_all_meetings = !page.shows_all_meetings,
+                            cx,
+                        )))
+                    }),
+                cx,
+            )
+            .into_any_element(),
         )
     }
 
@@ -924,63 +921,74 @@ impl ProjectsPage {
                 cx,
             ));
         }
-        side_block(lokalbot_i18n::tr("Last 7 days"), None, cx)
-            .child(
-                div()
-                    .id("project-time-total")
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(lb.text)
-                    .child(model::duration(project.week_seconds))
-                    .tooltip(move |window, cx| Tooltip::new(source.clone()).build(window, cx)),
-            )
-            .child(bars)
-            .when(!windows.is_empty(), |this| {
-                this.child(div().pt(px(6.)).child(profile::divided(windows, cx)))
-            })
-            .into_any_element()
+        collapsible_side_block(
+            "projects:time",
+            lokalbot_i18n::tr("Last 7 days"),
+            None,
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("project-time-total")
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(lb.text)
+                        .child(model::duration(project.week_seconds))
+                        .tooltip(move |window, cx| Tooltip::new(source.clone()).build(window, cx)),
+                )
+                .child(bars)
+                .when(!windows.is_empty(), |this| {
+                    this.child(div().pt(px(6.)).child(profile::divided(windows, cx)))
+                }),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn people(&self, project: &ProjectProfile, cx: &mut Context<Self>) -> AnyElement {
         let lb = cx.lb().clone();
-        side_block(lokalbot_i18n::tr("People"), None, cx)
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(2.))
-                    .children(project.people.iter().enumerate().map(|(index, name)| {
-                        let data = self.data.clone();
-                        let target = lokalbot_core::people::person_id_for_name(name);
-                        let group: SharedString = format!("project-person-{index}").into();
-                        h_flex()
-                            .id(("project-person", index))
-                            .group(group.clone())
-                            .w_full()
-                            .gap(px(8.))
-                            .items_center()
-                            .py(px(3.))
-                            .cursor_pointer()
-                            .child(ui::avatar(
-                                initials(name),
-                                profile::name_tint(name, cx),
-                                px(22.),
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ty::BODY)
-                                    .text_color(lb.text)
-                                    .group_hover(group, |s| s.underline())
-                                    .child(name.clone()),
-                            )
-                            .on_click(move |_, _, cx| {
-                                let target = target.clone();
-                                data.update(cx, |data, cx| data.open_person(target, cx));
-                            })
-                    })),
-            )
-            .into_any_element()
+        collapsible_side_block(
+            "projects:people",
+            lokalbot_i18n::tr("People"),
+            None,
+            v_flex()
+                .w_full()
+                .gap(px(2.))
+                .children(project.people.iter().enumerate().map(|(index, name)| {
+                    let data = self.data.clone();
+                    let target = lokalbot_core::people::person_id_for_name(name);
+                    let group: SharedString = format!("project-person-{index}").into();
+                    h_flex()
+                        .id(("project-person", index))
+                        .group(group.clone())
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .py(px(3.))
+                        .cursor_pointer()
+                        .child(ui::avatar(
+                            initials(name),
+                            profile::name_tint(name, cx),
+                            px(22.),
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ty::BODY)
+                                .text_color(lb.text)
+                                .group_hover(group, |s| s.underline())
+                                .child(name.clone()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let target = target.clone();
+                            data.update(cx, |data, cx| data.open_person(target, cx));
+                        })
+                })),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn names(
@@ -1013,10 +1021,18 @@ impl ProjectsPage {
             )
             .into_any_element()
         };
-        side_block(lokalbot_i18n::tr("Names"), None, cx)
-            .child(h_flex().w_full().flex_wrap().gap(px(6.)).children(chips))
-            .child(div().pt(px(2.)).child(edit))
-            .into_any_element()
+        collapsible_side_block(
+            "projects:names",
+            lokalbot_i18n::tr("Names"),
+            None,
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .child(h_flex().w_full().flex_wrap().gap(px(6.)).children(chips))
+                .child(div().pt(px(2.)).child(edit)),
+            cx,
+        )
+        .into_any_element()
     }
 }
 

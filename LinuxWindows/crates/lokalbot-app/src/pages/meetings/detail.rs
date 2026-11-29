@@ -228,84 +228,80 @@ impl MeetingsPage {
             );
         }
 
-        let reprocess_card = panel_surface(cx).p(px(16.)).child(
-            v_flex()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(ty::BODY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(lb.text)
-                        .child("Reprocess meeting"),
-                )
-                .child(
-                    div()
-                        .text_size(ty::CAPTION)
-                        .text_color(lb.text_secondary)
-                        .child(if has_audio {
-                            "Choose one of the three model presets to re-run transcription and summary from the saved audio."
-                        } else {
-                            "Audio recording is not available for this meeting; only transcript-based steps can be retried."
-                        }),
-                )
-                .when(has_audio, |this| {
-                    let mut preset_row = h_flex().gap(px(8.)).flex_wrap();
-                    for preset in ProcessingPreset::ALL {
-                        let active = preset == selected_preset;
-                        let btn = Button::new(("reprocess-preset", preset as usize))
-                            .label(preset.label())
-                            .small()
-                            .when(active, |b| b.primary())
-                            .when(!active, |b| b.outline())
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.reprocess_preset = preset;
-                                cx.notify();
-                            }));
-                        preset_row = preset_row.child(btn);
-                    }
-                    let preset_desc = match selected_preset {
-                        ProcessingPreset::Lightweight => {
-                            "Lightweight: fast single-model speech + compact local Think model."
+        let reprocess_card = SectionPanel::new("meeting-log-reprocess", "Reprocess meeting")
+            .icon(Ico::RotateCcw)
+            .child(
+                v_flex()
+                    .p(metric::PANEL_INSET)
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(ty::CAPTION)
+                            .text_color(lb.text_secondary)
+                            .child(if has_audio {
+                                "Choose one of the three model presets to re-run transcription and summary from the saved audio."
+                            } else {
+                                "Audio recording is not available for this meeting; only transcript-based steps can be retried."
+                            }),
+                    )
+                    .when(has_audio, |this| {
+                        let mut preset_row = h_flex().gap(px(8.)).flex_wrap();
+                        for preset in ProcessingPreset::ALL {
+                            let active = preset == selected_preset;
+                            let btn = Button::new(("reprocess-preset", preset as usize))
+                                .label(preset.label())
+                                .small()
+                                .when(active, |b| b.primary())
+                                .when(!active, |b| b.outline())
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reprocess_preset = preset;
+                                    cx.notify();
+                                }));
+                            preset_row = preset_row.child(btn);
                         }
-                        ProcessingPreset::Balanced => {
-                            "Balanced: default single-model speech + balanced local Think model."
-                        }
-                        ProcessingPreset::AsymmetricMultiStt => {
-                            "Asymmetric Multi-STT: 3-model speech pass (Whisper Turbo + TR Khan + Zipformer) + configured Think/Post-correction."
-                        }
-                    };
-                    let run_pc = selected_preset == ProcessingPreset::AsymmetricMultiStt
-                        && settings.post_correction_enabled;
-                    this.child(preset_row)
-                        .child(
-                            div()
-                                .text_size(ty::CAPTION)
-                                .text_color(lb.text_tertiary)
-                                .child(preset_desc),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("reprocess-meeting-run")
-                                    .label("Reprocess meeting")
-                                    .small()
-                                    .primary()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.data.update(cx, |_, cx| {
-                                            cx.emit(crate::state::AppEvent::ReprocessMeeting {
-                                                meeting_id,
-                                                transcribe: true,
-                                                post_correct: run_pc,
-                                                summarize: true,
-                                                preset: Some(selected_preset),
+                        let preset_desc = match selected_preset {
+                            ProcessingPreset::Lightweight => {
+                                "Lightweight: fast single-model speech + compact local Think model."
+                            }
+                            ProcessingPreset::Balanced => {
+                                "Balanced: default single-model speech + balanced local Think model."
+                            }
+                            ProcessingPreset::AsymmetricMultiStt => {
+                                "Asymmetric Multi-STT: 3-model speech pass (Whisper Turbo + TR Khan + Zipformer) + configured Think/Post-correction."
+                            }
+                        };
+                        let run_pc = selected_preset == ProcessingPreset::AsymmetricMultiStt
+                            && settings.post_correction_enabled;
+                        this.child(preset_row)
+                            .child(
+                                div()
+                                    .text_size(ty::CAPTION)
+                                    .text_color(lb.text_tertiary)
+                                    .child(preset_desc),
+                            )
+                            .child(
+                                h_flex().justify_end().child(
+                                    Button::new("reprocess-meeting-run")
+                                        .label("Reprocess meeting")
+                                        .small()
+                                        .primary()
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.data.update(cx, |_, cx| {
+                                                cx.emit(crate::state::AppEvent::ReprocessMeeting {
+                                                    meeting_id,
+                                                    transcribe: true,
+                                                    post_correct: run_pc,
+                                                    summarize: true,
+                                                    preset: Some(selected_preset),
+                                                });
                                             });
-                                        });
-                                    })),
-                            ),
-                        )
-                }),
-        );
+                                        })),
+                                ),
+                            )
+                    }),
+            );
         root = root.child(reprocess_card);
 
         let steps = [
@@ -329,13 +325,7 @@ impl MeetingsPage {
             ),
         ];
 
-        let mut steps_col = v_flex().gap(px(10.)).child(
-            div()
-                .text_size(ty::BODY)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(lb.text)
-                .child("Pipeline steps"),
-        );
+        let mut steps_col = v_flex().p(metric::PANEL_INSET).gap(px(10.));
 
         for (kind, title, artifact_present, can_run) in steps {
             let latest = latest_for(kind);
@@ -450,15 +440,13 @@ impl MeetingsPage {
                 });
             steps_col = steps_col.child(row);
         }
-        root = root.child(panel_surface(cx).p(px(16.)).child(steps_col));
-
-        let mut ignored_col = v_flex().gap(px(8.)).child(
-            div()
-                .text_size(ty::BODY)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(lb.text)
-                .child(lokalbot_i18n::tr("Ignored speakers")),
+        root = root.child(
+            SectionPanel::new("meeting-log-steps", "Pipeline steps")
+                .icon(Ico::ListChecks)
+                .child(steps_col),
         );
+
+        let mut ignored_col = v_flex().p(metric::PANEL_INSET).gap(px(8.));
         if doc.ignored_speakers.is_empty() {
             ignored_col = ignored_col.child(
                 div()
@@ -475,8 +463,7 @@ impl MeetingsPage {
                         .items_center()
                         .gap(px(8.))
                         .py(px(6.))
-                        .border_t_1()
-                        .border_color(lb.separator)
+                        .when(ix > 0, |this| this.border_t_1().border_color(lb.separator))
                         .child(
                             h_flex()
                                 .gap(px(8.))
@@ -505,15 +492,16 @@ impl MeetingsPage {
                 );
             }
         }
-        root = root.child(panel_surface(cx).p(px(16.)).child(ignored_col));
+        let mut ignored_panel =
+            SectionPanel::new("meeting-log-ignored", lokalbot_i18n::tr("Ignored speakers"))
+                .icon(Ico::Users)
+                .child(ignored_col);
+        if !doc.ignored_speakers.is_empty() {
+            ignored_panel = ignored_panel.count(doc.ignored_speakers.len());
+        }
+        root = root.child(ignored_panel);
 
-        let mut history_col = v_flex().gap(px(8.)).child(
-            div()
-                .text_size(ty::BODY)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(lb.text)
-                .child("Run history"),
-        );
+        let mut history_col = v_flex().p(metric::PANEL_INSET).gap(px(8.));
         if log_entries.is_empty() {
             history_col = history_col.child(
                 div()
@@ -522,7 +510,7 @@ impl MeetingsPage {
                     .child("No processing runs recorded yet for this meeting."),
             );
         } else {
-            for entry in log_entries.iter().rev() {
+            for (ix, entry) in log_entries.iter().rev().enumerate() {
                 let mut meta = vec![
                     entry.status.label().to_string(),
                     entry.model.clone(),
@@ -539,8 +527,7 @@ impl MeetingsPage {
                     v_flex()
                         .gap(px(2.))
                         .py(px(6.))
-                        .border_t_1()
-                        .border_color(lb.separator)
+                        .when(ix > 0, |this| this.border_t_1().border_color(lb.separator))
                         .child(
                             h_flex()
                                 .justify_between()
@@ -576,7 +563,13 @@ impl MeetingsPage {
                 );
             }
         }
-        root = root.child(panel_surface(cx).p(px(16.)).child(history_col));
+        let mut history_panel = SectionPanel::new("meeting-log-history", "Run history")
+            .icon(Ico::SquareChartGantt)
+            .child(history_col);
+        if !log_entries.is_empty() {
+            history_panel = history_panel.count(log_entries.len());
+        }
+        root = root.child(history_panel);
 
         root.into_any_element()
     }
@@ -697,23 +690,55 @@ impl MeetingsPage {
             return None;
         }
         let lb = cx.lb().clone();
+        let expanded = self.speakers_expanded;
         let unnamed = doc.unnamed().count();
-        let mut row = h_flex()
-            .pt(px(2.))
-            .flex_wrap()
-            .gap_x(px(14.))
-            .gap_y(px(5.))
-            .items_center();
-        for (ix, speaker) in doc.speakers.iter().enumerate() {
-            let needs_name = speaker.needs_name;
-            let key = speaker.key.clone();
-            let tooltip: SharedString = if needs_name {
-                lokalbot_i18n::tr("Name this speaker").into()
-            } else {
-                lokalbot_i18n::format("Rename speaker: {name}", &[("name", speaker.name.clone())])
+        let hover = lb.hover;
+        let toggle_tip: SharedString = if expanded {
+            "Collapse speakers".into()
+        } else {
+            "Show all speakers".into()
+        };
+        let toggle = h_flex()
+            .id("meeting-speakers-toggle")
+            .flex_none()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(6.))
+            .items_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(ui::icon(
+                ui::accordion::chevron(expanded),
+                px(13.),
+                lb.supporting,
+            ))
+            .child(crate::ui::section_panel::count_pill(
+                doc.speakers.len(),
+                cx,
+            ))
+            .tooltip(move |window, cx| Tooltip::new(toggle_tip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.speakers_expanded = !this.speakers_expanded;
+                cx.notify();
+            }));
+
+        let chips: Vec<AnyElement> = doc
+            .speakers
+            .iter()
+            .enumerate()
+            .map(|(ix, speaker)| {
+                let needs_name = speaker.needs_name;
+                let key = speaker.key.clone();
+                let tooltip: SharedString = if needs_name {
+                    lokalbot_i18n::tr("Name this speaker").into()
+                } else {
+                    lokalbot_i18n::format(
+                        "Rename speaker: {name}",
+                        &[("name", speaker.name.clone())],
+                    )
                     .into()
-            };
-            row = row.child(
+                };
                 h_flex()
                     .id(("meeting-speaker", ix))
                     .flex_none()
@@ -739,20 +764,59 @@ impl MeetingsPage {
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_name_speaker_key(&key, window, cx);
-                    })),
-            );
-        }
-        if unnamed > 0 {
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let name_chip = (unnamed > 0).then(|| {
             let label = if unnamed == 1 {
                 lokalbot_i18n::tr("Name speaker…").to_string()
             } else {
                 lokalbot_i18n::mac("Name %lld speakers…", &[&lokalbot_i18n::number(unnamed)])
             };
-            row =
-                row.child(attention_chip("meeting-name-speakers", label, cx).on_click(
-                    cx.listener(|this, _, window, cx| this.open_naming_sheet(window, cx)),
-                ));
-        }
+            attention_chip("meeting-name-speakers", label, cx)
+                .flex_none()
+                .on_click(cx.listener(|this, _, window, cx| this.open_naming_sheet(window, cx)))
+                .into_any_element()
+        });
+
+        let row = if expanded {
+            h_flex()
+                .w_full()
+                .pt(px(2.))
+                .gap(px(8.))
+                .items_start()
+                .child(toggle)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_x(px(14.))
+                        .gap_y(px(5.))
+                        .items_center()
+                        .children(chips)
+                        .when_some(name_chip, |this, chip| this.child(chip)),
+                )
+        } else {
+            h_flex()
+                .w_full()
+                .pt(px(2.))
+                .gap(px(8.))
+                .items_center()
+                .child(toggle)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap_x(px(14.))
+                        .items_center()
+                        .children(chips),
+                )
+                .when_some(name_chip, |this, chip| this.child(chip))
+        };
         Some(row.into_any_element())
     }
 

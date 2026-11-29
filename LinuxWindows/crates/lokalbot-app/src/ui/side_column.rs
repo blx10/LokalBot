@@ -96,17 +96,35 @@ pub fn page(
         .into_any_element()
 }
 
-pub fn section_heading(
+pub fn collapsible_section(
+    key: impl Into<String>,
     title: impl Into<SharedString>,
     count: Option<usize>,
     trailing: Option<AnyElement>,
+    body: impl IntoElement,
     cx: &App,
 ) -> Div {
+    let key = key.into();
     let lb = cx.lb();
-    h_flex()
-        .w_full()
-        .gap(px(8.))
-        .items_baseline()
+    let expanded = super::accordion::is_expanded(&key, true, cx);
+    let hover = lb.hover;
+    let toggle_key = key.clone();
+    let heading = h_flex()
+        .id(SharedString::from(format!("side-sec-{key}")))
+        .flex_1()
+        .min_w_0()
+        .gap(px(6.))
+        .px(px(4.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(ui::icon(
+            super::accordion::chevron(expanded),
+            px(13.),
+            lb.supporting,
+        ))
         .child(
             div()
                 .flex_none()
@@ -124,33 +142,77 @@ pub fn section_heading(
                     .child(lokalbot_i18n::number(count)),
             )
         })
-        .when_some(trailing, |this, trailing| {
-            this.child(div().min_w_0().child(trailing))
-        })
+        .on_click(move |_, window, cx| {
+            super::accordion::toggle(toggle_key.clone(), true, window, cx);
+        });
+
+    v_flex()
+        .w_full()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(heading)
+                .when_some(trailing, |this, trailing| {
+                    this.child(div().min_w_0().child(trailing))
+                }),
+        )
+        .when(expanded, |this| this.child(body))
 }
 
-pub fn side_block(title: impl Into<SharedString>, count: Option<usize>, cx: &App) -> Div {
+pub fn collapsible_side_block(
+    key: impl Into<String>,
+    title: impl Into<SharedString>,
+    count: Option<usize>,
+    body: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let key = key.into();
     let lb = cx.lb();
-    v_flex().w_full().gap(px(6.)).child(
-        h_flex()
-            .gap(px(6.))
-            .items_baseline()
-            .child(
-                div()
-                    .text_size(ty::SECONDARY)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(lb.supporting)
-                    .child(title.into()),
-            )
-            .when_some(count, |this, count| {
-                this.child(
+    let expanded = super::accordion::is_expanded(&key, true, cx);
+    let hover = lb.hover;
+    let toggle_key = key.clone();
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            h_flex()
+                .id(SharedString::from(format!("side-block-{key}")))
+                .w_full()
+                .gap(px(6.))
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .items_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(ui::icon(
+                    super::accordion::chevron(expanded),
+                    px(12.),
+                    lb.supporting,
+                ))
+                .child(
                     div()
                         .text_size(ty::SECONDARY)
-                        .text_color(lb.text_secondary)
-                        .child(lokalbot_i18n::number(count)),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(lb.supporting)
+                        .child(title.into()),
                 )
-            }),
-    )
+                .when_some(count, |this, count| {
+                    this.child(
+                        div()
+                            .text_size(ty::SECONDARY)
+                            .text_color(lb.text_secondary)
+                            .child(lokalbot_i18n::number(count)),
+                    )
+                })
+                .on_click(move |_, window, cx| {
+                    super::accordion::toggle(toggle_key.clone(), true, window, cx);
+                }),
+        )
+        .when(expanded, |this| this.child(body))
 }
 
 pub fn label_chip(text: impl Into<SharedString>, attention: bool, small: bool, cx: &App) -> Div {

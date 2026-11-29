@@ -1,3 +1,4 @@
+pub mod accordion;
 pub mod action_row;
 pub mod answer_text;
 pub mod citations;
