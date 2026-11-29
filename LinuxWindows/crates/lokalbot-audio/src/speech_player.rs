@@ -90,7 +90,7 @@ impl SpeechPlayer {
                     }
                     Err(error) => {
                         done.store(true, Ordering::Relaxed);
-                        let _ = ready_tx.send(Err(error.to_string()));
+                        let _ = ready_tx.send(Err(crate::output::format_sink_error(&error)));
                     }
                 },
             )
