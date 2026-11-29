@@ -323,6 +323,43 @@ pub fn extract_meeting_from_selection(
     Ok(created)
 }
 
+pub fn rename_meeting(library: &Library, meeting: &Meeting, title: &str) -> Result<Meeting> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Meeting title cannot be empty.");
+    }
+    let mut updated = meeting.clone();
+    updated.title = trimmed.to_string();
+    if updated.display_title() != trimmed {
+        updated.calendar_title = None;
+    }
+    library.save_meeting(&updated)?;
+    if let Err(err) = library.reindex_meeting(&updated) {
+        log::warn!("indexing the renamed meeting failed: {err:#}");
+    }
+    Ok(updated)
+}
+
+pub fn apply_calendar_event(
+    library: &Library,
+    meeting: &Meeting,
+    event: &lokalbot_core::calendar::CalendarEvent,
+    use_agenda: bool,
+) -> Result<Meeting> {
+    let trimmed = event.title.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Calendar event has no title.");
+    }
+    let mut updated = meeting.clone();
+    updated.title = trimmed.to_string();
+    lokalbot_core::calendar::stamp_meeting(&mut updated, event, use_agenda);
+    library.save_meeting(&updated)?;
+    if let Err(err) = library.reindex_meeting(&updated) {
+        log::warn!("indexing the calendar-matched meeting failed: {err:#}");
+    }
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,5 +909,44 @@ mod tests {
         .unwrap();
         assert_eq!(restored.content_range, None);
         assert_eq!(restored.content_range_source, None);
+    }
+
+    #[test]
+    fn rename_and_apply_calendar_event_persist_titles() {
+        use chrono::TimeZone as _;
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let started = Utc.with_ymd_and_hms(2026, 11, 29, 10, 0, 0).unwrap();
+        let mut meeting = library.create_meeting("Zoom meeting", "Zoom", started).unwrap();
+        meeting.calendar_title = Some("Old Calendar Title".into());
+        library.save_meeting(&meeting).unwrap();
+
+        assert!(rename_meeting(&library, &meeting, "   ").is_err());
+
+        let renamed = rename_meeting(&library, &meeting, "  Architecture Review  ").unwrap();
+        assert_eq!(renamed.display_title(), "Architecture Review");
+        let reloaded = library.list_meetings().unwrap();
+        assert_eq!(reloaded[0].display_title(), "Architecture Review");
+
+        let generic_renamed = rename_meeting(&library, &meeting, "Meeting 12").unwrap();
+        assert_eq!(generic_renamed.title, "Meeting 12");
+        assert_eq!(generic_renamed.calendar_title, None);
+
+        let event = lokalbot_core::calendar::CalendarEvent {
+            provider: "outlook".into(),
+            external_id: "evt-1".into(),
+            title: "Sprint Planning".into(),
+            start: started,
+            end: started + Duration::minutes(45),
+            source_calendar_title: Some("Work".into()),
+            meeting_url: None,
+            participant_names: vec!["Ada".into()],
+            participant_identities: Vec::new(),
+            agenda: None,
+        };
+        let matched = apply_calendar_event(&library, &generic_renamed, &event, false).unwrap();
+        assert_eq!(matched.display_title(), "Sprint Planning");
+        assert_eq!(matched.calendar_title.as_deref(), Some("Sprint Planning"));
+        assert_eq!(matched.calendar_event_id.as_deref(), Some("evt-1"));
     }
 }

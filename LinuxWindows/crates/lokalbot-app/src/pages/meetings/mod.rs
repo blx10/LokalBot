@@ -1141,6 +1141,73 @@ fn directories_home() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+impl MeetingsPage {
+    fn match_meeting_from_calendar(
+        &mut self,
+        meeting: Meeting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (settings, library) = {
+            let data = self.data.read(cx);
+            (data.settings.clone(), data.library.clone())
+        };
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let lookup_meeting = meeting.clone();
+            let lookup_settings = settings.clone();
+            let lookup = cx
+                .background_spawn(async move {
+                    lokalbot_engine::calendar::events_for_meeting(&lookup_settings, &lookup_meeting)
+                })
+                .await;
+            if !lookup.sources_available {
+                let _ = data.update(cx, |data, cx| {
+                    data.show_error("No calendar sources are enabled in Settings.", cx);
+                });
+                return;
+            }
+            if lookup.events.is_empty() {
+                let message = match lookup.problems.first() {
+                    Some(problem) => format!("Could not read calendar: {problem}"),
+                    None => "No calendar event found at this meeting's time.".to_string(),
+                };
+                let _ = data.update(cx, |data, cx| data.show_message(message, cx));
+                return;
+            }
+            if lookup.events.len() == 1 {
+                let event = lookup.events.into_iter().next().unwrap();
+                let use_agenda = settings.use_calendar_agenda;
+                let applied = cx
+                    .background_spawn(async move {
+                        lokalbot_engine::library_ops::apply_calendar_event(
+                            &library,
+                            &meeting,
+                            &event,
+                            use_agenda,
+                        )
+                    })
+                    .await;
+                let _ = data.update(cx, |data, cx| match applied {
+                    Ok(updated) => {
+                        data.reload(cx);
+                        data.show_message(
+                            format!("Meeting renamed to \"{}\".", updated.display_title()),
+                            cx,
+                        );
+                    }
+                    Err(err) => data.show_error(err.to_string(), cx),
+                });
+                return;
+            }
+            let _ = cx.update(|window, cx| {
+                dialogs::CalendarMatchSheet::open(data, meeting, lookup.events, window, cx);
+            });
+        })
+        .detach();
+    }
+}
+
 impl Page for MeetingsPage {
     fn title(&self, cx: &App) -> SharedString {
         if self.is_live_selected(cx)
@@ -1447,6 +1514,31 @@ impl Page for MeetingsPage {
                         }
                         let menu = spoken.add_read(menu.separator(), p.clone()).separator();
                         let menu = menu
+                            .item(
+                                item("Rename meeting…", |this, window, cx| {
+                                    if let Some(doc) = this.doc.clone() {
+                                        dialogs::RenameMeetingSheet::open(
+                                            this.data.clone(),
+                                            doc.meeting.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })
+                                .disabled(busy),
+                            )
+                            .item(
+                                item("Get title from calendar…", |this, window, cx| {
+                                    if let Some(doc) = this.doc.clone() {
+                                        this.match_meeting_from_calendar(
+                                            doc.meeting.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })
+                                .disabled(busy),
+                            )
                             .item(
                                 item(
                                     lokalbot_i18n::tr("Edit start and end…"),

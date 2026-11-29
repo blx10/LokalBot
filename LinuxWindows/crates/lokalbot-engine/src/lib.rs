@@ -3,7 +3,7 @@ mod ask;
 mod autocomplete;
 mod autocomplete_measure;
 mod autocomplete_window_text;
-mod calendar;
+pub mod calendar;
 mod capture_health;
 pub mod coding_agents;
 pub mod companion;
