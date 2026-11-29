@@ -4,6 +4,12 @@ schema_version = 1
 auto_approve_configured_origins = true
 skip_onboarding_wizard = true
 
+[online_service]
+provider = "openai_compatible"
+base_url = ""
+api_key = ""
+model = "Qwen3.8-27B"
+
 [transcription]
 mode = "asymmetric_multi_stt"
 language = "tr"
@@ -19,18 +25,9 @@ fast_helper = { id = "zipformer-oayk", device = "cpu" }
 
 [transcription.post_correction]
 enabled = false
-base_url = ""
-api_key = ""
-primary_judge_model = "Qwen3.8-27B"
-support_critic_models = ["gemma-4-31B-it", "gpt-oss-120b"]
-segments_per_batch = 5
-request_timeout_sec = 120
-max_concurrent_batches = 2
-continue_on_critic_failure = true
+use_online_service = false
+model = ""
 
 [think]
 backend = "built_in"
-base_url = ""
-api_key = ""
-model = "Qwen3.8-27B"
 disable_local_llama_server = true

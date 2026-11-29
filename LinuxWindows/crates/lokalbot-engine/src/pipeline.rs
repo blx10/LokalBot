@@ -446,11 +446,17 @@ fn transcription_is_external_api(settings: &lokalbot_core::Settings) -> bool {
 }
 
 fn post_correction_is_external_api(settings: &lokalbot_core::Settings) -> bool {
-    let url = crate::post_correction::post_correction_config(settings)
-        .map(|cfg| cfg.base_url)
-        .filter(|base| !base.trim().is_empty())
-        .unwrap_or_else(|| settings.openai_base_url.clone());
-    !url.trim().is_empty() && !lokalbot_core::access::is_loopback_url(url.trim())
+    if !settings.post_correction_enabled {
+        return false;
+    }
+    let Some(cfg) = crate::post_correction::post_correction_config(settings) else {
+        return false;
+    };
+    if !lokalbot_ai::post_correction::requires_remote_endpoint(&cfg) {
+        return false;
+    }
+    let url = cfg.base_url.trim();
+    !url.is_empty() && !lokalbot_core::access::is_loopback_url(url)
 }
 
 fn summarization_is_external_api(settings: &lokalbot_core::Settings) -> bool {

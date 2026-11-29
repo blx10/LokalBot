@@ -153,6 +153,26 @@ pub fn set_local_llama_server_disabled(settings: &mut Settings, disabled: bool) 
     }
 }
 
+pub fn online_service_endpoint(settings: &Settings) -> (String, String) {
+    match settings.summarizer_backend {
+        lokalbot_core::settings::SummarizerBackend::Ollama => {
+            let trimmed = settings.ollama_base_url.trim().trim_end_matches('/');
+            let base = if trimmed.is_empty() {
+                String::new()
+            } else if trimmed.ends_with("/v1") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/v1")
+            };
+            (base, settings.ollama_model.trim().to_string())
+        }
+        _ => (
+            settings.openai_base_url.trim().to_string(),
+            settings.openai_model.trim().to_string(),
+        ),
+    }
+}
+
 pub fn post_correction_config(settings: &Settings) -> Option<PostCorrectionConfig> {
     if let Some(raw) = settings
         .other
@@ -175,31 +195,54 @@ pub fn post_correction_config(settings: &Settings) -> Option<PostCorrectionConfi
         }
     }
     if settings.post_correction_enabled
+        || settings.post_correction_use_online_service
         || !settings.post_correction_base_url.trim().is_empty()
         || !settings.post_correction_api_key.trim().is_empty()
     {
-        let defaults = PostCorrectionConfig::default();
+        let (online_url, online_model) = online_service_endpoint(settings);
+        let explicit_base = settings.post_correction_base_url.trim();
+        let configured_judge = settings.post_correction_primary_judge_model.trim();
+        let primary_judge_model = if settings.post_correction_use_online_service {
+            if !configured_judge.is_empty()
+                && !lokalbot_ai::post_correction::is_local_catalog_model(configured_judge)
+            {
+                configured_judge.to_string()
+            } else {
+                online_model
+            }
+        } else if !configured_judge.is_empty() {
+            configured_judge.to_string()
+        } else if !explicit_base.is_empty() {
+            PostCorrectionConfig::default().primary_judge_model
+        } else {
+            settings.built_in_model_id.trim().to_string()
+        };
+        let support_critic_models = settings.post_correction_support_critic_models.clone();
+        let needs_remote = settings.post_correction_use_online_service
+            || !lokalbot_ai::post_correction::is_local_catalog_model(&primary_judge_model)
+            || support_critic_models
+                .iter()
+                .any(|m| !m.trim().is_empty() && !lokalbot_ai::post_correction::is_local_catalog_model(m));
+        let base_url = if needs_remote {
+            if !explicit_base.is_empty() {
+                explicit_base.to_string()
+            } else {
+                online_url
+            }
+        } else {
+            String::new()
+        };
+        let api_key = if !settings.post_correction_api_key.trim().is_empty() {
+            settings.post_correction_api_key.trim().to_string()
+        } else {
+            think_api_key(settings).unwrap_or_default()
+        };
         return Some(PostCorrectionConfig {
             enabled: settings.post_correction_enabled,
-            base_url: settings.post_correction_base_url.trim().to_string(),
-            api_key: settings.post_correction_api_key.trim().to_string(),
-            primary_judge_model: if settings
-                .post_correction_primary_judge_model
-                .trim()
-                .is_empty()
-            {
-                defaults.primary_judge_model
-            } else {
-                settings
-                    .post_correction_primary_judge_model
-                    .trim()
-                    .to_string()
-            },
-            support_critic_models: if settings.post_correction_support_critic_models.is_empty() {
-                defaults.support_critic_models
-            } else {
-                settings.post_correction_support_critic_models.clone()
-            },
+            base_url,
+            api_key,
+            primary_judge_model,
+            support_critic_models,
             segments_per_batch: settings.post_correction_segments_per_batch.max(1),
             request_timeout_sec: settings.post_correction_request_timeout_sec.max(1),
             max_concurrent_batches: settings.post_correction_max_concurrent_batches.max(1),
@@ -997,7 +1040,7 @@ disable_local_llama_server = true
         assert!(save_audit_log(&settings));
         let pc_cfg = post_correction_config(&settings).unwrap();
         assert!(pc_cfg.enabled);
-        assert_eq!(pc_cfg.api_key, "sk-typed-pc-key");
+        assert_eq!(pc_cfg.api_key, "sk-typed-think-key");
 
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
@@ -1114,7 +1157,7 @@ disable_local_llama_server = false
         assert_eq!(pc.api_key, "fresh-pc-key");
         assert!(save_audit_log(&settings));
         assert!(!local_llama_server_disabled(&settings));
-        assert_eq!(think_api_key(&settings), None);
+        assert_eq!(think_api_key(&settings).as_deref(), Some("fresh-pc-key"));
         assert!(crate::speech::MultiSttConfig::from_settings(&settings).enabled);
 
         settings.other.insert(
@@ -1146,5 +1189,40 @@ disable_local_llama_server = true
         assert!(!save_audit_log(&settings));
         assert!(local_llama_server_disabled(&settings));
         assert!(!crate::speech::MultiSttConfig::from_settings(&settings).enabled);
+    }
+
+    #[test]
+    fn local_post_correction_does_not_require_remote_endpoint() {
+        let settings = Settings {
+            post_correction_enabled: true,
+            post_correction_use_online_service: false,
+            post_correction_primary_judge_model: "qwen3.5-4b".into(),
+            ..Settings::default()
+        };
+        let cfg = post_correction_config(&settings).unwrap();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.primary_judge_model, "qwen3.5-4b");
+        assert!(cfg.support_critic_models.is_empty());
+        assert!(cfg.base_url.is_empty());
+        assert!(!lokalbot_ai::post_correction::requires_remote_endpoint(&cfg));
+    }
+
+    #[test]
+    fn online_post_correction_resolves_online_service_endpoint_and_key() {
+        let settings = Settings {
+            post_correction_enabled: true,
+            post_correction_use_online_service: true,
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: "https://ai.example.local/v1".into(),
+            openai_model: "Qwen3.8-27B".into(),
+            think_api_key: "sk-online-secret".into(),
+            ..Settings::default()
+        };
+        let cfg = post_correction_config(&settings).unwrap();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.base_url, "https://ai.example.local/v1");
+        assert_eq!(cfg.primary_judge_model, "Qwen3.8-27B");
+        assert_eq!(cfg.api_key, "sk-online-secret");
+        assert!(lokalbot_ai::post_correction::requires_remote_endpoint(&cfg));
     }
 }

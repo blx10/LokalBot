@@ -70,32 +70,121 @@ impl Default for TranscriptionModelsConfig {
     }
 }
 
+fn default_segments_per_batch() -> usize {
+    5
+}
+
+fn is_default_segments_per_batch(value: &usize) -> bool {
+    *value == default_segments_per_batch()
+}
+
+fn default_request_timeout_sec() -> u64 {
+    120
+}
+
+fn is_default_request_timeout_sec(value: &u64) -> bool {
+    *value == default_request_timeout_sec()
+}
+
+fn default_max_concurrent_batches() -> usize {
+    2
+}
+
+fn is_default_max_concurrent_batches(value: &usize) -> bool {
+    *value == default_max_concurrent_batches()
+}
+
+fn default_continue_on_critic_failure() -> bool {
+    true
+}
+
+fn is_default_continue_on_critic_failure(value: &bool) -> bool {
+    *value == default_continue_on_critic_failure()
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnlineServiceConfig {
+    pub provider: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+}
+
+impl Default for OnlineServiceConfig {
+    fn default() -> Self {
+        Self {
+            provider: "openai_compatible".into(),
+            base_url: String::new(),
+            api_key: String::new(),
+            model: "Qwen3.8-27B".into(),
+            context_tokens: None,
+        }
+    }
+}
+
+impl fmt::Debug for OnlineServiceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnlineServiceConfig")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &mask_api_key(&self.api_key))
+            .field("model", &self.model)
+            .field("context_tokens", &self.context_tokens)
+            .finish()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostCorrectionConfig {
     pub enabled: bool,
-    pub base_url: String,
-    pub api_key: String,
-    pub primary_judge_model: String,
+    pub use_online_service: bool,
+    #[serde(alias = "primary_judge_model")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub support_critic_models: Vec<String>,
+    #[serde(
+        default = "default_segments_per_batch",
+        skip_serializing_if = "is_default_segments_per_batch"
+    )]
     pub segments_per_batch: usize,
+    #[serde(
+        default = "default_request_timeout_sec",
+        skip_serializing_if = "is_default_request_timeout_sec"
+    )]
     pub request_timeout_sec: u64,
+    #[serde(
+        default = "default_max_concurrent_batches",
+        skip_serializing_if = "is_default_max_concurrent_batches"
+    )]
     pub max_concurrent_batches: usize,
+    #[serde(
+        default = "default_continue_on_critic_failure",
+        skip_serializing_if = "is_default_continue_on_critic_failure"
+    )]
     pub continue_on_critic_failure: bool,
+    #[serde(default, skip_serializing)]
+    pub base_url: String,
+    #[serde(default, skip_serializing)]
+    pub api_key: String,
 }
 
 impl Default for PostCorrectionConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            use_online_service: false,
+            model: String::new(),
+            support_critic_models: Vec::new(),
+            segments_per_batch: default_segments_per_batch(),
+            request_timeout_sec: default_request_timeout_sec(),
+            max_concurrent_batches: default_max_concurrent_batches(),
+            continue_on_critic_failure: default_continue_on_critic_failure(),
             base_url: String::new(),
             api_key: String::new(),
-            primary_judge_model: "Qwen3.8-27B".into(),
-            support_critic_models: vec!["gemma-4-31B-it".into()],
-            segments_per_batch: 5,
-            request_timeout_sec: 120,
-            max_concurrent_batches: 2,
-            continue_on_critic_failure: true,
         }
     }
 }
@@ -104,9 +193,8 @@ impl fmt::Debug for PostCorrectionConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PostCorrectionConfig")
             .field("enabled", &self.enabled)
-            .field("base_url", &self.base_url)
-            .field("api_key", &mask_api_key(&self.api_key))
-            .field("primary_judge_model", &self.primary_judge_model)
+            .field("use_online_service", &self.use_online_service)
+            .field("model", &self.model)
             .field("support_critic_models", &self.support_critic_models)
             .field("segments_per_batch", &self.segments_per_batch)
             .field("request_timeout_sec", &self.request_timeout_sec)
@@ -123,23 +211,26 @@ impl fmt::Debug for PostCorrectionConfig {
 #[serde(default)]
 pub struct ThinkConfig {
     pub backend: String,
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u32>,
     pub disable_local_llama_server: bool,
+    #[serde(default, skip_serializing)]
+    pub base_url: String,
+    #[serde(default, skip_serializing)]
+    pub api_key: String,
+    #[serde(default, skip_serializing)]
+    pub model: String,
+    #[serde(default, skip_serializing)]
+    pub context_tokens: Option<u32>,
 }
 
 impl Default for ThinkConfig {
     fn default() -> Self {
         Self {
             backend: "built_in".into(),
+            disable_local_llama_server: false,
             base_url: String::new(),
             api_key: String::new(),
-            model: "Qwen3.8-27B".into(),
+            model: String::new(),
             context_tokens: None,
-            disable_local_llama_server: false,
         }
     }
 }
@@ -148,10 +239,6 @@ impl fmt::Debug for ThinkConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ThinkConfig")
             .field("backend", &self.backend)
-            .field("base_url", &self.base_url)
-            .field("api_key", &mask_api_key(&self.api_key))
-            .field("model", &self.model)
-            .field("context_tokens", &self.context_tokens)
             .field(
                 "disable_local_llama_server",
                 &self.disable_local_llama_server,
@@ -193,6 +280,7 @@ impl Default for TranscriptionConfig {
 pub struct ConfigProfile {
     pub schema_version: u32,
     pub deployment: DeploymentConfig,
+    pub online_service: OnlineServiceConfig,
     pub transcription: TranscriptionConfig,
     pub think: ThinkConfig,
 }
@@ -202,6 +290,7 @@ impl Default for ConfigProfile {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             deployment: DeploymentConfig::default(),
+            online_service: OnlineServiceConfig::default(),
             transcription: TranscriptionConfig::default(),
             think: ThinkConfig::default(),
         }
@@ -213,6 +302,7 @@ impl fmt::Debug for ConfigProfile {
         f.debug_struct("ConfigProfile")
             .field("schema_version", &self.schema_version)
             .field("deployment", &self.deployment)
+            .field("online_service", &self.online_service)
             .field("transcription", &self.transcription)
             .field("think", &self.think)
             .finish()
@@ -246,24 +336,40 @@ fn validate_url_if_present(label: &str, url: &str) -> Result<()> {
     Ok(())
 }
 
+fn normalized_online_provider(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "openai_compatible" | "openai-compatible" | "openai" => Some("openai_compatible"),
+        "ollama" => Some("ollama"),
+        _ => None,
+    }
+}
+
 fn normalized_think_backend(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "built_in" | "builtin" => Some("built_in"),
+        "online_service" | "online-service" | "online" => Some("online_service"),
         "openai_compatible" | "openai-compatible" | "openai" => Some("openai_compatible"),
         "ollama" => Some("ollama"),
         _ => None,
     }
 }
 
-fn backend_name_from_settings(backend: SummarizerBackend) -> &'static str {
+fn online_provider_from_settings(backend: SummarizerBackend) -> &'static str {
+    match backend {
+        SummarizerBackend::Ollama => "ollama",
+        _ => "openai_compatible",
+    }
+}
+
+fn think_backend_name_from_settings(backend: SummarizerBackend) -> &'static str {
     match backend {
         SummarizerBackend::BuiltIn => "built_in",
-        SummarizerBackend::Ollama => "ollama",
-        SummarizerBackend::OpenAICompatible
+        SummarizerBackend::Ollama
+        | SummarizerBackend::OpenAICompatible
         | SummarizerBackend::ChatGptPlan
         | SummarizerBackend::ClaudePlan
         | SummarizerBackend::AntigravityPlan
-        | SummarizerBackend::GeminiPlan => "openai_compatible",
+        | SummarizerBackend::GeminiPlan => "online_service",
     }
 }
 
@@ -333,6 +439,88 @@ fn clear_legacy_other_overrides(settings: &mut Settings) {
 }
 
 impl ConfigProfile {
+    pub fn normalize_legacy(&mut self) -> bool {
+        let mut stripped_mask = false;
+        if is_masked_api_key(&self.online_service.api_key) {
+            self.online_service.api_key.clear();
+            stripped_mask = true;
+        }
+        if is_masked_api_key(&self.transcription.post_correction.api_key) {
+            self.transcription.post_correction.api_key.clear();
+            stripped_mask = true;
+        }
+        if is_masked_api_key(&self.think.api_key) {
+            self.think.api_key.clear();
+            stripped_mask = true;
+        }
+
+        let default_online = OnlineServiceConfig::default();
+        if let Some(provider) = normalized_online_provider(&self.online_service.provider) {
+            self.online_service.provider = provider.into();
+        }
+        match normalized_think_backend(&self.think.backend) {
+            Some("ollama") => {
+                if self.online_service.provider.trim().is_empty()
+                    || self.online_service.provider == default_online.provider
+                {
+                    self.online_service.provider = "ollama".into();
+                }
+                self.think.backend = "online_service".into();
+            }
+            Some("openai_compatible") => {
+                if self.online_service.provider.trim().is_empty() {
+                    self.online_service.provider = "openai_compatible".into();
+                }
+                self.think.backend = "online_service".into();
+            }
+            Some("online_service") => {
+                self.think.backend = "online_service".into();
+            }
+            Some("built_in") => {
+                self.think.backend = "built_in".into();
+            }
+            _ => {}
+        }
+
+        if !self.think.base_url.trim().is_empty() && self.online_service.base_url.trim().is_empty()
+        {
+            self.online_service.base_url = self.think.base_url.trim().to_string();
+        }
+        if !self.think.api_key.trim().is_empty() && self.online_service.api_key.trim().is_empty() {
+            self.online_service.api_key = self.think.api_key.clone();
+        }
+        if !self.think.model.trim().is_empty()
+            && (self.online_service.model.trim().is_empty()
+                || self.online_service.model == default_online.model)
+        {
+            self.online_service.model = self.think.model.trim().to_string();
+        }
+        if self.think.context_tokens.is_some() && self.online_service.context_tokens.is_none() {
+            self.online_service.context_tokens = self.think.context_tokens;
+        }
+        self.think.base_url.clear();
+        self.think.api_key.clear();
+        self.think.model.clear();
+        self.think.context_tokens = None;
+
+        if !self.transcription.post_correction.base_url.trim().is_empty() {
+            if self.online_service.base_url.trim().is_empty() {
+                self.online_service.base_url =
+                    self.transcription.post_correction.base_url.trim().to_string();
+            }
+            self.transcription.post_correction.use_online_service = true;
+        }
+        if !self.transcription.post_correction.api_key.trim().is_empty()
+            && self.online_service.api_key.trim().is_empty()
+        {
+            self.online_service.api_key = self.transcription.post_correction.api_key.clone();
+        }
+        self.transcription.post_correction.base_url.clear();
+        self.transcription.post_correction.api_key.clear();
+
+        stripped_mask
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             bail!(
@@ -340,6 +528,16 @@ impl ConfigProfile {
                 self.schema_version,
                 CURRENT_SCHEMA_VERSION
             );
+        }
+        if normalized_online_provider(&self.online_service.provider).is_none() {
+            bail!(
+                "unsupported online_service.provider '{}'",
+                self.online_service.provider
+            );
+        }
+        validate_url_if_present("online_service.base_url", &self.online_service.base_url)?;
+        if self.online_service.context_tokens == Some(0) {
+            bail!("online_service.context_tokens must be at least 1");
         }
         if self.transcription.cpu_threads == 0 {
             bail!("transcription.cpu_threads must be at least 1");
@@ -376,12 +574,8 @@ impl ConfigProfile {
             .with_context(|| format!("could not read config file {}", path.display()))?;
         let mut profile: Self = toml::from_str(&raw)
             .with_context(|| format!("could not parse TOML in {}", path.display()))?;
-        if is_masked_api_key(&profile.transcription.post_correction.api_key) {
-            profile.transcription.post_correction.api_key.clear();
-        }
-        if is_masked_api_key(&profile.think.api_key) {
-            profile.think.api_key.clear();
-        }
+        profile.validate()?;
+        profile.normalize_legacy();
         profile.validate()?;
         Ok(profile)
     }
@@ -438,15 +632,8 @@ impl ConfigProfile {
                     template_path.display()
                 )
             })?;
-            let mut stripped_mask = false;
-            if is_masked_api_key(&profile.transcription.post_correction.api_key) {
-                profile.transcription.post_correction.api_key.clear();
-                stripped_mask = true;
-            }
-            if is_masked_api_key(&profile.think.api_key) {
-                profile.think.api_key.clear();
-                stripped_mask = true;
-            }
+            profile.validate()?;
+            let stripped_mask = profile.normalize_legacy();
             profile.validate()?;
             let to_write = if stripped_mask {
                 toml::to_string_pretty(&profile)
@@ -485,6 +672,7 @@ impl ConfigProfile {
     pub fn apply_to_settings(&self, settings: &mut Settings) {
         clear_legacy_other_overrides(settings);
         register_redacted_secrets([
+            self.online_service.api_key.as_str(),
             self.transcription.post_correction.api_key.as_str(),
             self.think.api_key.as_str(),
         ]);
@@ -503,8 +691,10 @@ impl ConfigProfile {
 
         let pc = &self.transcription.post_correction;
         settings.post_correction_enabled = pc.enabled;
-        settings.post_correction_base_url = pc.base_url.trim().to_string();
-        settings.post_correction_primary_judge_model = pc.primary_judge_model.trim().to_string();
+        settings.post_correction_use_online_service = pc.use_online_service;
+        settings.post_correction_base_url.clear();
+        settings.post_correction_api_key.clear();
+        settings.post_correction_primary_judge_model = pc.model.trim().to_string();
         settings.post_correction_support_critic_models = pc
             .support_critic_models
             .iter()
@@ -515,34 +705,45 @@ impl ConfigProfile {
         settings.post_correction_request_timeout_sec = pc.request_timeout_sec.max(1);
         settings.post_correction_max_concurrent_batches = pc.max_concurrent_batches.max(1);
         settings.post_correction_continue_on_critic_failure = pc.continue_on_critic_failure;
-        settings.post_correction_api_key = pc.api_key.clone();
 
-        let think_base = self.think.base_url.trim();
-        let think_model = self.think.model.trim();
-        match normalized_think_backend(&self.think.backend) {
-            Some("openai_compatible") => {
-                settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
-                if !think_base.is_empty() {
-                    settings.openai_base_url = think_base.to_string();
+        let online_provider = normalized_online_provider(&self.online_service.provider)
+            .unwrap_or("openai_compatible");
+        let online_base = self.online_service.base_url.trim();
+        let online_model = self.online_service.model.trim();
+        match online_provider {
+            "ollama" => {
+                if !online_base.is_empty() {
+                    settings.ollama_base_url = online_base.to_string();
                 }
-                settings.openai_model = think_model.to_string();
-                settings.openai_context_tokens = self.think.context_tokens.filter(|&n| n > 0);
-            }
-            Some("ollama") => {
-                settings.summarizer_backend = SummarizerBackend::Ollama;
-                if !think_base.is_empty() {
-                    settings.ollama_base_url = think_base.to_string();
-                }
-                settings.ollama_model = think_model.to_string();
+                settings.ollama_model = online_model.to_string();
             }
             _ => {
-                settings.summarizer_backend = SummarizerBackend::BuiltIn;
+                if !online_base.is_empty() {
+                    settings.openai_base_url = online_base.to_string();
+                }
+                settings.openai_model = online_model.to_string();
+                settings.openai_context_tokens =
+                    self.online_service.context_tokens.filter(|&n| n > 0);
             }
         }
+        settings.think_api_key = self.online_service.api_key.clone();
+
+        settings.summarizer_backend = match normalized_think_backend(&self.think.backend) {
+            Some("online_service") => match online_provider {
+                "ollama" => SummarizerBackend::Ollama,
+                _ => SummarizerBackend::OpenAICompatible,
+            },
+            Some("ollama") => SummarizerBackend::Ollama,
+            Some("openai_compatible") => SummarizerBackend::OpenAICompatible,
+            _ => SummarizerBackend::BuiltIn,
+        };
         settings.disable_local_llama_server = self.think.disable_local_llama_server;
-        settings.think_api_key = self.think.api_key.clone();
 
         if self.deployment.auto_approve_configured_origins {
+            add_origin(
+                &mut settings.approved_remote_inference_origins,
+                &self.online_service.base_url,
+            );
             add_origin(
                 &mut settings.approved_remote_inference_origins,
                 &self.think.base_url,
@@ -573,11 +774,9 @@ impl ConfigProfile {
         self.transcription.models = settings.transcription_models.clone();
 
         self.transcription.post_correction.enabled = settings.post_correction_enabled;
-        self.transcription.post_correction.base_url = settings.post_correction_base_url.clone();
-        if !settings.post_correction_api_key.is_empty() {
-            self.transcription.post_correction.api_key = settings.post_correction_api_key.clone();
-        }
-        self.transcription.post_correction.primary_judge_model =
+        self.transcription.post_correction.use_online_service =
+            settings.post_correction_use_online_service;
+        self.transcription.post_correction.model =
             settings.post_correction_primary_judge_model.clone();
         self.transcription.post_correction.support_critic_models =
             settings.post_correction_support_critic_models.clone();
@@ -590,24 +789,39 @@ impl ConfigProfile {
         self.transcription
             .post_correction
             .continue_on_critic_failure = settings.post_correction_continue_on_critic_failure;
+        self.transcription.post_correction.base_url.clear();
+        self.transcription.post_correction.api_key.clear();
 
-        self.think.backend = backend_name_from_settings(settings.summarizer_backend).into();
-        match settings.summarizer_backend {
-            SummarizerBackend::Ollama => {
-                self.think.base_url = settings.ollama_base_url.clone();
-                self.think.model = settings.ollama_model.clone();
+        let provider = match settings.summarizer_backend {
+            SummarizerBackend::BuiltIn => {
+                normalized_online_provider(&self.online_service.provider)
+                    .unwrap_or("openai_compatible")
             }
-            SummarizerBackend::OpenAICompatible => {
-                self.think.base_url = settings.openai_base_url.clone();
-                self.think.model = settings.openai_model.clone();
-                self.think.context_tokens = settings.openai_context_tokens.filter(|&n| n > 0);
+            other => online_provider_from_settings(other),
+        };
+        self.online_service.provider = provider.into();
+        match provider {
+            "ollama" => {
+                self.online_service.base_url = settings.ollama_base_url.clone();
+                self.online_service.model = settings.ollama_model.clone();
             }
-            _ => {}
+            _ => {
+                self.online_service.base_url = settings.openai_base_url.clone();
+                self.online_service.model = settings.openai_model.clone();
+                self.online_service.context_tokens =
+                    settings.openai_context_tokens.filter(|&n| n > 0);
+            }
         }
         if !settings.think_api_key.is_empty() {
-            self.think.api_key = settings.think_api_key.clone();
+            self.online_service.api_key = settings.think_api_key.clone();
         }
+
+        self.think.backend = think_backend_name_from_settings(settings.summarizer_backend).into();
         self.think.disable_local_llama_server = settings.disable_local_llama_server;
+        self.think.base_url.clear();
+        self.think.api_key.clear();
+        self.think.model.clear();
+        self.think.context_tokens = None;
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -618,13 +832,8 @@ impl ConfigProfile {
 
     pub fn export_toml(&self, redact_keys: bool) -> Result<String> {
         let mut copy = self.clone();
-        if redact_keys {
-            if !copy.transcription.post_correction.api_key.trim().is_empty() {
-                copy.transcription.post_correction.api_key = API_KEY_MASK.into();
-            }
-            if !copy.think.api_key.trim().is_empty() {
-                copy.think.api_key = API_KEY_MASK.into();
-            }
+        if redact_keys && !copy.online_service.api_key.trim().is_empty() {
+            copy.online_service.api_key = API_KEY_MASK.into();
         }
         toml::to_string_pretty(&copy).context("failed to serialize exported config TOML")
     }
@@ -632,15 +841,17 @@ impl ConfigProfile {
     pub fn import_toml(raw: &str, existing: Option<&ConfigProfile>) -> Result<Self> {
         let mut profile: Self =
             toml::from_str(raw).context("could not parse imported TOML config")?;
-        if is_masked_api_key(&profile.transcription.post_correction.api_key) {
-            profile.transcription.post_correction.api_key = existing
-                .map(|e| e.transcription.post_correction.api_key.clone())
-                .unwrap_or_default();
-        }
-        if is_masked_api_key(&profile.think.api_key) {
-            profile.think.api_key = existing
-                .map(|e| e.think.api_key.clone())
-                .unwrap_or_default();
+        profile.validate()?;
+        let fallback_key = existing.map(|e| e.online_service.api_key.clone());
+        let had_masked_online = is_masked_api_key(&profile.online_service.api_key);
+        let had_masked_legacy = is_masked_api_key(&profile.think.api_key)
+            || is_masked_api_key(&profile.transcription.post_correction.api_key);
+        profile.normalize_legacy();
+        if (had_masked_online || had_masked_legacy)
+            && profile.online_service.api_key.trim().is_empty()
+            && let Some(key) = fallback_key
+        {
+            profile.online_service.api_key = key;
         }
         profile.validate()?;
         Ok(profile)
@@ -663,7 +874,7 @@ pub fn load_effective_settings(
 mod tests {
     use super::*;
 
-    fn sample_toml(pc_key: &str, think_key: &str) -> String {
+    fn sample_toml(online_key: &str) -> String {
         format!(
             r#"
 schema_version = 1
@@ -671,6 +882,12 @@ schema_version = 1
 [deployment]
 auto_approve_configured_origins = true
 skip_onboarding_wizard = true
+
+[online_service]
+provider = "openai_compatible"
+base_url = "https://think-gateway.example.com/v1"
+api_key = "{online_key}"
+model = "Qwen3.8-27B"
 
 [transcription]
 mode = "asymmetric_multi_stt"
@@ -687,20 +904,11 @@ fast_helper = {{ id = "zipformer-oayk", device = "cpu" }}
 
 [transcription.post_correction]
 enabled = true
-base_url = "https://pc-gateway.example.com/v1"
-api_key = "{pc_key}"
-primary_judge_model = "Qwen3.8-27B"
-support_critic_models = ["gemma-4-31B-it", "gpt-oss-120b"]
-segments_per_batch = 5
-request_timeout_sec = 120
-max_concurrent_batches = 2
-continue_on_critic_failure = true
+use_online_service = true
+model = ""
 
 [think]
-backend = "openai_compatible"
-base_url = "https://think-gateway.example.com/v1"
-api_key = "{think_key}"
-model = "Qwen3.8-27B"
+backend = "online_service"
 disable_local_llama_server = true
 "#
         )
@@ -715,7 +923,7 @@ disable_local_llama_server = true
         let paths = LibraryPaths::new(&root);
 
         let template_path = exe_dir.join(CONFIG_FILE_NAME);
-        std::fs::write(&template_path, sample_toml("tpl-pc-key", "tpl-think-key")).unwrap();
+        std::fs::write(&template_path, sample_toml("tpl-online-key")).unwrap();
 
         let seeded = ConfigProfile::resolve_and_load(None, None, &paths, Some(&exe_dir))
             .unwrap()
@@ -723,30 +931,30 @@ disable_local_llama_server = true
         assert_eq!(seeded.resolution.active_path, paths.config_file());
         assert_eq!(seeded.resolution.seeded_from, Some(template_path));
         assert!(!seeded.resolution.is_explicit);
-        assert_eq!(seeded.profile.think.api_key, "tpl-think-key");
+        assert_eq!(seeded.profile.online_service.api_key, "tpl-online-key");
         assert!(paths.config_file().is_file());
 
         let mut user_profile = seeded.profile.clone();
-        user_profile.think.api_key = "user-edited-key".into();
+        user_profile.online_service.api_key = "user-edited-key".into();
         user_profile.save(&paths.config_file()).unwrap();
 
         let user_loaded = ConfigProfile::resolve_and_load(None, None, &paths, Some(&exe_dir))
             .unwrap()
             .unwrap();
-        assert_eq!(user_loaded.profile.think.api_key, "user-edited-key");
+        assert_eq!(user_loaded.profile.online_service.api_key, "user-edited-key");
         assert_eq!(user_loaded.resolution.seeded_from, None);
 
         let env_path = tmp.path().join("env.toml");
-        std::fs::write(&env_path, sample_toml("env-pc-key", "env-think-key")).unwrap();
+        std::fs::write(&env_path, sample_toml("env-online-key")).unwrap();
         let env_loaded =
             ConfigProfile::resolve_and_load(None, Some(&env_path), &paths, Some(&exe_dir))
                 .unwrap()
                 .unwrap();
-        assert_eq!(env_loaded.profile.think.api_key, "env-think-key");
+        assert_eq!(env_loaded.profile.online_service.api_key, "env-online-key");
         assert!(env_loaded.resolution.is_explicit);
 
         let explicit_path = tmp.path().join("explicit.toml");
-        std::fs::write(&explicit_path, sample_toml("cli-pc-key", "cli-think-key")).unwrap();
+        std::fs::write(&explicit_path, sample_toml("cli-online-key")).unwrap();
         let explicit_loaded = ConfigProfile::resolve_and_load(
             Some(&explicit_path),
             Some(&env_path),
@@ -755,7 +963,7 @@ disable_local_llama_server = true
         )
         .unwrap()
         .unwrap();
-        assert_eq!(explicit_loaded.profile.think.api_key, "cli-think-key");
+        assert_eq!(explicit_loaded.profile.online_service.api_key, "cli-online-key");
         assert_eq!(explicit_loaded.resolution.active_path, explicit_path);
     }
 
@@ -770,9 +978,7 @@ disable_local_llama_server = true
 
     #[test]
     fn apply_and_bidirectional_sync_preserve_flags_and_keys() {
-        let profile =
-            ConfigProfile::import_toml(&sample_toml("gw-pc-secret-42", "gw-think-secret-99"), None)
-                .unwrap();
+        let profile = ConfigProfile::import_toml(&sample_toml("gw-online-secret-99"), None).unwrap();
         let mut settings = Settings::default();
         profile.apply_to_settings(&mut settings);
 
@@ -786,6 +992,8 @@ disable_local_llama_server = true
         assert!(settings.transcription_save_audit_log);
         assert_eq!(settings.transcription_cpu_threads, 6);
         assert!(settings.transcription_auto_fallback_to_cpu);
+        assert!(settings.post_correction_enabled);
+        assert!(settings.post_correction_use_online_service);
         assert_eq!(
             settings.summarizer_backend,
             SummarizerBackend::OpenAICompatible
@@ -801,16 +1009,9 @@ disable_local_llama_server = true
                 .approved_remote_inference_origins
                 .contains(&"https://think-gateway.example.com".to_string())
         );
-        assert!(
-            settings
-                .approved_remote_inference_origins
-                .contains(&"https://pc-gateway.example.com".to_string())
-        );
 
-        let redacted_log =
-            crate::text::redact("Auth failed for gw-think-secret-99 and gw-pc-secret-42");
-        assert!(!redacted_log.contains("gw-think-secret-99"));
-        assert!(!redacted_log.contains("gw-pc-secret-42"));
+        let redacted_log = crate::text::redact("Auth failed for gw-online-secret-99");
+        assert!(!redacted_log.contains("gw-online-secret-99"));
 
         settings.transcription_language = "en".into();
         settings.think_api_key.clear();
@@ -819,23 +1020,21 @@ disable_local_llama_server = true
         assert!(synced.deployment.auto_approve_configured_origins);
         assert!(synced.deployment.skip_onboarding_wizard);
         assert_eq!(synced.transcription.language, "en");
-        assert_eq!(synced.think.api_key, "gw-think-secret-99");
-        assert_eq!(
-            synced.transcription.post_correction.api_key,
-            "gw-pc-secret-42"
-        );
+        assert_eq!(synced.online_service.api_key, "gw-online-secret-99");
+        assert!(synced.transcription.post_correction.use_online_service);
+        assert_eq!(synced.think.backend, "online_service");
     }
 
     #[test]
     fn auto_approve_false_leaves_origins_unapproved_and_http_remains_blocked() {
-        let mut profile = ConfigProfile::import_toml(&sample_toml("k1", "k2"), None).unwrap();
+        let mut profile = ConfigProfile::import_toml(&sample_toml("k1"), None).unwrap();
         profile.deployment.auto_approve_configured_origins = false;
         let mut settings = Settings::default();
         profile.apply_to_settings(&mut settings);
         assert!(settings.approved_remote_inference_origins.is_empty());
 
         profile.deployment.auto_approve_configured_origins = true;
-        profile.think.base_url = "http://remote.example.com/v1".into();
+        profile.online_service.base_url = "http://remote.example.com/v1".into();
         profile.apply_to_settings(&mut settings);
         assert!(
             !settings
@@ -854,43 +1053,34 @@ disable_local_llama_server = true
 
     #[test]
     fn export_masks_keys_import_preserves_and_validates() {
-        let profile =
-            ConfigProfile::import_toml(&sample_toml("real-pc-key", "real-think-key"), None)
-                .unwrap();
+        let profile = ConfigProfile::import_toml(&sample_toml("real-online-key"), None).unwrap();
         let exported = profile.export_toml(true).unwrap();
-        assert!(!exported.contains("real-pc-key"));
-        assert!(!exported.contains("real-think-key"));
+        assert!(!exported.contains("real-online-key"));
         assert!(exported.contains(API_KEY_MASK));
+        assert!(exported.contains("[online_service]"));
+        assert!(!exported.contains("[think]\nbackend = \"online_service\"\nbase_url"));
 
         let reimported = ConfigProfile::import_toml(&exported, Some(&profile)).unwrap();
-        assert_eq!(
-            reimported.transcription.post_correction.api_key,
-            "real-pc-key"
-        );
-        assert_eq!(reimported.think.api_key, "real-think-key");
+        assert_eq!(reimported.online_service.api_key, "real-online-key");
 
-        let bad_version = sample_toml("a", "b").replace("schema_version = 1", "schema_version = 2");
+        let bad_version = sample_toml("a").replace("schema_version = 1", "schema_version = 2");
         assert!(ConfigProfile::import_toml(&bad_version, None).is_err());
 
-        let bad_url = sample_toml("a", "b").replace(
+        let bad_url = sample_toml("a").replace(
             "https://think-gateway.example.com/v1",
             "ftp://bad.example.com",
         );
         assert!(ConfigProfile::import_toml(&bad_url, None).is_err());
 
-        let bad_batch =
-            sample_toml("a", "b").replace("segments_per_batch = 5", "segments_per_batch = 0");
+        let bad_batch = sample_toml("a").replace("[think]", "segments_per_batch = 0\n\n[think]");
         assert!(ConfigProfile::import_toml(&bad_batch, None).is_err());
     }
 
     #[test]
     fn debug_redacts_api_keys() {
-        let profile =
-            ConfigProfile::import_toml(&sample_toml("secret-pc-xyz", "secret-think-xyz"), None)
-                .unwrap();
+        let profile = ConfigProfile::import_toml(&sample_toml("secret-online-xyz"), None).unwrap();
         let dbg = format!("{profile:?}");
-        assert!(!dbg.contains("secret-pc-xyz"));
-        assert!(!dbg.contains("secret-think-xyz"));
+        assert!(!dbg.contains("secret-online-xyz"));
         assert!(dbg.contains(API_KEY_MASK));
     }
 
@@ -901,6 +1091,7 @@ disable_local_llama_server = true
         assert_eq!(profile.schema_version, 1);
         assert!(profile.deployment.auto_approve_configured_origins);
         assert!(profile.deployment.skip_onboarding_wizard);
+        assert_eq!(profile.online_service.provider, "openai_compatible");
         assert_eq!(
             profile.transcription.mode,
             TranscriptionMode::AsymmetricMultiStt
@@ -914,6 +1105,7 @@ disable_local_llama_server = true
             profile.transcription.models.fast_helper.id,
             "zipformer-oayk"
         );
+        assert!(!profile.transcription.post_correction.use_online_service);
         assert!(profile.think.disable_local_llama_server);
     }
 
@@ -921,11 +1113,10 @@ disable_local_llama_server = true
     fn load_from_path_strips_masked_api_keys() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("masked.toml");
-        let toml = sample_toml(API_KEY_MASK, API_KEY_MASK);
+        let toml = sample_toml(API_KEY_MASK);
         std::fs::write(&path, toml).unwrap();
         let loaded = ConfigProfile::load_from_path(&path).unwrap();
-        assert!(loaded.transcription.post_correction.api_key.is_empty());
-        assert!(loaded.think.api_key.is_empty());
+        assert!(loaded.online_service.api_key.is_empty());
     }
 
     #[test]
@@ -933,18 +1124,14 @@ disable_local_llama_server = true
         let tmp = tempfile::tempdir().unwrap();
         let paths = LibraryPaths::new(tmp.path().join("isolated-root"));
         std::fs::create_dir_all(paths.root()).unwrap();
-        std::fs::write(
-            paths.config_file(),
-            sample_toml("iso-pc-key", "iso-think-key"),
-        )
-        .unwrap();
+        std::fs::write(paths.config_file(), sample_toml("iso-online-key")).unwrap();
 
         let (settings, loaded) = load_effective_settings(None, &paths).unwrap();
         let loaded = loaded.unwrap();
         assert_eq!(loaded.resolution.active_path, paths.config_file());
         assert!(settings.onboarding_completed);
-        assert_eq!(settings.think_api_key, "iso-think-key");
-        assert_eq!(settings.post_correction_api_key, "iso-pc-key");
+        assert_eq!(settings.think_api_key, "iso-online-key");
+        assert!(settings.post_correction_api_key.is_empty());
     }
 
     #[test]
@@ -956,32 +1143,21 @@ disable_local_llama_server = true
         let paths = LibraryPaths::new(&root);
 
         let template_path = exe_dir.join(CONFIG_FILE_NAME);
-        std::fs::write(&template_path, sample_toml(API_KEY_MASK, API_KEY_MASK)).unwrap();
+        std::fs::write(&template_path, sample_toml(API_KEY_MASK)).unwrap();
 
         let seeded = ConfigProfile::resolve_and_load(None, None, &paths, Some(&exe_dir))
             .unwrap()
             .unwrap();
-        assert!(seeded.profile.think.api_key.is_empty());
-        assert!(
-            seeded
-                .profile
-                .transcription
-                .post_correction
-                .api_key
-                .is_empty()
-        );
+        assert!(seeded.profile.online_service.api_key.is_empty());
         let written = std::fs::read_to_string(paths.config_file()).unwrap();
         assert!(!written.contains(API_KEY_MASK));
         let reloaded = ConfigProfile::load_from_path(&paths.config_file()).unwrap();
-        assert!(reloaded.think.api_key.is_empty());
-        assert!(reloaded.transcription.post_correction.api_key.is_empty());
+        assert!(reloaded.online_service.api_key.is_empty());
     }
 
     #[test]
     fn apply_to_settings_clears_stale_other_overrides() {
-        let profile =
-            ConfigProfile::import_toml(&sample_toml("fresh-pc-key", "fresh-think-key"), None)
-                .unwrap();
+        let profile = ConfigProfile::import_toml(&sample_toml("fresh-online-key"), None).unwrap();
         let mut settings = Settings::default();
         settings.other.insert(
             "postCorrection".into(),
@@ -1061,29 +1237,71 @@ disable_local_llama_server = true
     }
 
     #[test]
-    fn think_context_tokens_round_trips_and_rejects_zero() {
+    fn online_service_context_tokens_round_trips_and_rejects_zero() {
         let raw = r#"
 schema_version = 1
 
-[think]
-backend = "openai_compatible"
+[online_service]
+provider = "openai_compatible"
 base_url = "https://llm.example.local/v1"
 model = "Qwen/Qwen3.8-27B"
 context_tokens = 65536
+
+[think]
+backend = "online_service"
 "#;
-        let parsed: ConfigProfile = toml::from_str(raw).unwrap();
+        let parsed = ConfigProfile::import_toml(raw, None).unwrap();
         parsed.validate().unwrap();
-        assert_eq!(parsed.think.context_tokens, Some(65_536));
+        assert_eq!(parsed.online_service.context_tokens, Some(65_536));
 
         let mut settings = Settings::default();
         parsed.apply_to_settings(&mut settings);
         assert_eq!(settings.openai_context_tokens, Some(65_536));
 
         let synced = ConfigProfile::from_settings(&settings, None);
-        assert_eq!(synced.think.context_tokens, Some(65_536));
+        assert_eq!(synced.online_service.context_tokens, Some(65_536));
 
         let mut invalid = parsed;
-        invalid.think.context_tokens = Some(0);
+        invalid.online_service.context_tokens = Some(0);
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_think_and_post_correction_migrate_into_online_service() {
+        let legacy = r#"
+schema_version = 1
+
+[transcription.post_correction]
+enabled = true
+base_url = "https://pc-legacy.example.com/v1"
+api_key = "pc-legacy-key"
+primary_judge_model = "Qwen3.8-27B"
+
+[think]
+backend = "openai_compatible"
+base_url = "https://think-legacy.example.com/v1"
+api_key = "think-legacy-key"
+model = "LegacyModel"
+context_tokens = 32768
+disable_local_llama_server = true
+"#;
+        let migrated = ConfigProfile::import_toml(legacy, None).unwrap();
+        assert_eq!(migrated.online_service.provider, "openai_compatible");
+        assert_eq!(
+            migrated.online_service.base_url,
+            "https://think-legacy.example.com/v1"
+        );
+        assert_eq!(migrated.online_service.api_key, "think-legacy-key");
+        assert_eq!(migrated.online_service.model, "LegacyModel");
+        assert_eq!(migrated.online_service.context_tokens, Some(32_768));
+        assert_eq!(migrated.think.backend, "online_service");
+        assert!(migrated.transcription.post_correction.use_online_service);
+        assert_eq!(migrated.transcription.post_correction.model, "Qwen3.8-27B");
+
+        let serialized = migrated.export_toml(false).unwrap();
+        assert!(serialized.contains("[online_service]"));
+        assert!(!serialized.contains("https://pc-legacy.example.com/v1"));
+        assert!(!serialized.contains("pc-legacy-key"));
+        assert!(!serialized.contains("primary_judge_model"));
     }
 }

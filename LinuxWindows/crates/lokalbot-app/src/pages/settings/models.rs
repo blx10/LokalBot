@@ -416,13 +416,6 @@ pub struct ModelsState {
     api_key: Entity<InputState>,
     think_config_key: Entity<InputState>,
     think_config_key_dirty: bool,
-    post_correction_url: Entity<InputState>,
-    pub(super) post_correction_key: Entity<InputState>,
-    pub(super) post_correction_key_dirty: bool,
-    pub(super) post_correction_key_saved: Option<bool>,
-    post_correction_judge: Entity<InputState>,
-    post_correction_critics: Entity<InputState>,
-    post_correction_saved: Option<SharedString>,
     ollama_url: Entity<InputState>,
     ollama_model: Entity<InputState>,
     saved: Option<SharedString>,
@@ -490,35 +483,6 @@ impl ModelsState {
                     .default_value(lokalbot_core::text::mask_api_key(&settings.think_api_key))
             }),
             think_config_key_dirty: false,
-            post_correction_url: field(
-                "https://example.com/v1",
-                &settings.post_correction_base_url,
-                window,
-                cx,
-            ),
-            post_correction_key: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(crate::i18n::placeholder("API key (optional)", window, cx))
-                    .masked(true)
-                    .default_value(lokalbot_core::text::mask_api_key(
-                        &settings.post_correction_api_key,
-                    ))
-            }),
-            post_correction_key_dirty: false,
-            post_correction_key_saved: None,
-            post_correction_judge: field(
-                "Qwen3.8-27B",
-                &settings.post_correction_primary_judge_model,
-                window,
-                cx,
-            ),
-            post_correction_critics: field(
-                "gemma-4-31B-it, gpt-oss-120b",
-                &settings.post_correction_support_critic_models.join(", "),
-                window,
-                cx,
-            ),
-            post_correction_saved: None,
             ollama_url: field(
                 "http://localhost:11434",
                 &settings.ollama_base_url,
@@ -579,22 +543,6 @@ impl ModelsState {
                 }
             },
         ));
-        for input in [
-            &state.post_correction_url,
-            &state.post_correction_judge,
-            &state.post_correction_critics,
-        ] {
-            subscriptions.push(cx.subscribe_in(
-                input,
-                window,
-                |page, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        page.models.post_correction_saved = None;
-                        cx.notify();
-                    }
-                },
-            ));
-        }
         subscriptions.push(cx.subscribe_in(
             &state.think_config_key,
             window,
@@ -627,65 +575,6 @@ impl ModelsState {
                 _ => {}
             },
         ));
-        subscriptions.push(cx.subscribe_in(
-            &state.post_correction_key,
-            window,
-            |page, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Focus => {
-                    if !page.models.post_correction_key_dirty
-                        && lokalbot_core::text::is_masked_api_key(&input.read(cx).value())
-                    {
-                        input.update(cx, |field, cx| field.set_value("", window, cx));
-                    }
-                }
-                InputEvent::Change => {
-                    if input.read(cx).focus_handle(cx).is_focused(window) {
-                        page.models.post_correction_key_dirty = true;
-                        page.models.post_correction_saved = None;
-                        cx.notify();
-                    }
-                }
-                InputEvent::Blur => {
-                    let stored = page.models.post_correction_key_saved.unwrap_or(false)
-                        || !page
-                            .data
-                            .read(cx)
-                            .settings
-                            .post_correction_api_key
-                            .trim()
-                            .is_empty();
-                    if !page.models.post_correction_key_dirty
-                        && stored
-                        && input.read(cx).value().trim().is_empty()
-                    {
-                        input.update(cx, |field, cx| {
-                            field.set_value(lokalbot_core::text::API_KEY_MASK, window, cx)
-                        });
-                    }
-                }
-                _ => {}
-            },
-        ));
-        cx.spawn_in(window, async move |page, cx| {
-            let saved = cx
-                .background_spawn(async {
-                    lokalbot_engine::secrets::post_correction_api_key().is_some()
-                })
-                .await;
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.models.post_correction_key_saved = Some(saved);
-                if saved
-                    && !page.models.post_correction_key_dirty
-                    && page.models.post_correction_key.read(cx).value().trim().is_empty()
-                {
-                    page.models.post_correction_key.update(cx, |field, cx| {
-                        field.set_value(lokalbot_core::text::API_KEY_MASK, window, cx);
-                    });
-                }
-                cx.notify();
-            });
-        })
-        .detach();
         subscriptions.extend(state.options.subscribe(window, cx));
         subscriptions.extend(state.browse.subscribe(window, cx));
         subscriptions
@@ -709,16 +598,6 @@ impl ModelsState {
             (&self.openai_model, &old.openai_model, &new.openai_model),
             (&self.ollama_url, &old.ollama_base_url, &new.ollama_base_url),
             (&self.ollama_model, &old.ollama_model, &new.ollama_model),
-            (
-                &self.post_correction_url,
-                &old.post_correction_base_url,
-                &new.post_correction_base_url,
-            ),
-            (
-                &self.post_correction_judge,
-                &old.post_correction_primary_judge_model,
-                &new.post_correction_primary_judge_model,
-            ),
         ] {
             if before != after {
                 super::sync_input(input, after, window, cx);
@@ -732,25 +611,11 @@ impl ModelsState {
                 .unwrap_or_default();
             super::sync_input(&self.openai_context_tokens, &text, window, cx);
         }
-        let old_critics = old.post_correction_support_critic_models.join(", ");
-        let new_critics = new.post_correction_support_critic_models.join(", ");
-        if old_critics != new_critics {
-            super::sync_input(&self.post_correction_critics, &new_critics, window, cx);
-        }
         if old.think_api_key != new.think_api_key {
             self.think_config_key_dirty = false;
             super::sync_input(
                 &self.think_config_key,
                 lokalbot_core::text::mask_api_key(&new.think_api_key),
-                window,
-                cx,
-            );
-        }
-        if old.post_correction_api_key != new.post_correction_api_key {
-            self.post_correction_key_dirty = false;
-            super::sync_input(
-                &self.post_correction_key,
-                lokalbot_core::text::mask_api_key(&new.post_correction_api_key),
                 window,
                 cx,
             );
@@ -791,34 +656,6 @@ impl ModelsState {
             | SummarizerBackend::AntigravityPlan
             | SummarizerBackend::GeminiPlan => false,
         }
-    }
-
-    pub(super) fn has_post_correction_changes(&self, settings: &Settings, cx: &App) -> bool {
-        let url = self
-            .post_correction_url
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let judge = self
-            .post_correction_judge
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let critics: Vec<String> = self
-            .post_correction_critics
-            .read(cx)
-            .value()
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .collect();
-        url != settings.post_correction_base_url.trim()
-            || (!judge.is_empty() && judge != settings.post_correction_primary_judge_model.trim())
-            || critics != settings.post_correction_support_critic_models
-            || self.post_correction_key_dirty
     }
 }
 
@@ -1447,12 +1284,12 @@ impl SettingsPage {
                                         page.data.update(cx, |data, cx| {
                                             data.update_config_and_settings(|profile, settings| {
                                                 let resolved = resolve_masked_api_key_edit(
-                                                    &profile.think.api_key,
+                                                    &profile.online_service.api_key,
                                                     &raw,
                                                     dirty,
                                                 );
                                                 restored_key = Some(resolved.clone());
-                                                profile.think.api_key = resolved.clone();
+                                                profile.online_service.api_key = resolved.clone();
                                                 settings.think_api_key = resolved;
                                             }, cx);
                                             data.show_message(lokalbot_i18n::tr("Saved to lokalbot-config.toml."), cx);
@@ -1480,7 +1317,7 @@ impl SettingsPage {
                                                     page.models.saved = None;
                                                     page.data.update(cx, |data, cx| {
                                                         data.update_config_and_settings(|profile, settings| {
-                                                            profile.think.api_key.clear();
+                                                            profile.online_service.api_key.clear();
                                                             settings.think_api_key.clear();
                                                         }, cx);
                                                         data.show_message(lokalbot_i18n::tr("Saved to lokalbot-config.toml."), cx);
@@ -1924,12 +1761,12 @@ impl SettingsPage {
                         s.openai_model = model;
                         s.openai_context_tokens = context_tokens;
                         let resolved = resolve_masked_api_key_edit(
-                            &profile.think.api_key,
+                            &profile.online_service.api_key,
                             &raw_cfg_key,
                             dirty,
                         );
                         restored_key = resolved.clone();
-                        profile.think.api_key = resolved.clone();
+                        profile.online_service.api_key = resolved.clone();
                         s.think_api_key = resolved;
                     }
                     profile.sync_from_settings(s);
@@ -1987,276 +1824,91 @@ impl SettingsPage {
 
     pub(super) fn post_correction_form(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
         let lb = cx.lb().clone();
-        let data = self.data.clone();
-        let draft_url = self
-            .models
-            .post_correction_url
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let draft_judge = self
-            .models
-            .post_correction_judge
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let draft_critics: Vec<String> = self
-            .models
-            .post_correction_critics
-            .read(cx)
-            .value()
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .collect();
-        let needs_remote = !lokalbot_ai::post_correction::is_local_catalog_model(&draft_judge)
-            || draft_critics
-                .iter()
-                .any(|m| !lokalbot_ai::post_correction::is_local_catalog_model(m));
-        let has_pc_changes = self.models.has_post_correction_changes(settings, cx);
-        let pc_key_field = if self.models.post_correction_key_dirty {
-            Input::new(&self.models.post_correction_key).mask_toggle()
+        let (online_url, online_model) =
+            lokalbot_engine::post_correction::online_service_endpoint(settings);
+        let online_configured = !online_url.is_empty() && !online_model.is_empty();
+        let active_local_id = if settings.post_correction_primary_judge_model.trim().is_empty() {
+            settings.built_in_model_id.trim()
         } else {
-            Input::new(&self.models.post_correction_key)
+            settings.post_correction_primary_judge_model.trim()
         };
-        let clear_pc_page = cx.entity();
-        let clear_pc_key_input = self.models.post_correction_key.clone();
-        let pc_key_in_keyring = self.models.post_correction_key_saved.unwrap_or(false);
-        let has_pc_key = pc_key_in_keyring
-            || !settings.post_correction_api_key.trim().is_empty()
-            || self.models.post_correction_key_dirty;
-        let pc_key_help = if pc_key_in_keyring {
-            lokalbot_i18n::tr("Saved in the system credential store.")
-        } else {
-            lokalbot_i18n::tr(
-                "Kept in the system credential store. Leave empty to fall back to your Think key.",
-            )
-        };
-        let field = |label: &'static str, input: &Entity<InputState>, _cx: &App| {
-            v_flex()
-                .gap(px(5.))
-                .child(div().text_size(ty::BODY).text_color(lb.text).child(label))
-                .child(Input::new(input))
-        };
-        let mut remote_models: Vec<String> = Vec::new();
-        let mut push_remote_model = |candidate: &str| {
-            let trimmed = candidate.trim();
-            if !trimmed.is_empty()
-                && !lokalbot_ai::post_correction::is_local_catalog_model(trimmed)
-                && !remote_models.iter().any(|existing| existing == trimmed)
-            {
-                remote_models.push(trimmed.to_string());
+        let active_model_label = if settings.post_correction_use_online_service {
+            if online_model.is_empty() {
+                lokalbot_i18n::tr("Online service").to_string()
+            } else {
+                let host = lokalbot_core::access::host_of(&online_url)
+                    .unwrap_or_else(|| lokalbot_i18n::tr("Online service").to_string());
+                format!("{online_model} · {host}")
             }
+        } else {
+            model_name(active_local_id)
         };
-        push_remote_model(&draft_judge);
-        for critic in &draft_critics {
-            push_remote_model(critic);
-        }
-        push_remote_model(&settings.post_correction_primary_judge_model);
-        for critic in &settings.post_correction_support_critic_models {
-            push_remote_model(critic);
-        }
-        push_remote_model(&settings.openai_model);
-        let default_pc = lokalbot_ai::post_correction::PostCorrectionConfig::default();
-        push_remote_model(&default_pc.primary_judge_model);
-        for critic in &default_pc.support_critic_models {
-            push_remote_model(critic);
-        }
+        let picker_data = self.data.clone();
+        let active_local_owned = active_local_id.to_string();
+        let is_online = settings.post_correction_use_online_service;
+        let online_item_label = if online_model.is_empty() {
+            lokalbot_i18n::tr("Online service (not configured)").to_string()
+        } else {
+            let host = lokalbot_core::access::host_of(&online_url)
+                .unwrap_or_else(|| lokalbot_i18n::tr("Online service").to_string());
+            format!("{online_model} · {host}")
+        };
+        let model_picker = Button::new("settings-pc-model-picker")
+            .outline()
+            .small()
+            .label(lokalbot_i18n::tr("Change…"))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                let entries: Vec<_> = lokalbot_ai::catalog::think_entries().collect();
+                menu = menu
+                    .scrollable(entries.len() > 10)
+                    .label(lokalbot_i18n::tr("Local"));
+                for entry in entries {
+                    let data = picker_data.clone();
+                    let id = entry.id.to_string();
+                    let label = format!("{} · {}", entry.display_name, size_label(entry.size_bytes));
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(!is_online && active_local_owned == entry.id)
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                data.update(cx, |d, cx| {
+                                    d.update_settings(
+                                        |s| {
+                                            s.post_correction_use_online_service = false;
+                                            s.post_correction_primary_judge_model = id;
+                                            s.post_correction_support_critic_models.clear();
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
+                }
+                let online_data = picker_data.clone();
+                menu = menu
+                    .separator()
+                    .label(lokalbot_i18n::tr("Online service"))
+                    .item(
+                        PopupMenuItem::new(online_item_label.clone())
+                            .checked(is_online)
+                            .on_click(move |_, _, cx| {
+                                online_data.update(cx, |d, cx| {
+                                    d.update_settings(
+                                        |s| {
+                                            s.post_correction_use_online_service = true;
+                                            s.post_correction_primary_judge_model.clear();
+                                            s.post_correction_support_critic_models.clear();
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
+                menu
+            });
 
-        let judge_input = self.models.post_correction_judge.clone();
-        let judge_page = cx.entity();
-        let judge_current = draft_judge.clone();
-        let judge_remote = remote_models.clone();
-        let judge_local_picker = Button::new("settings-pc-judge-local")
-            .outline()
-            .small()
-            .label(lokalbot_i18n::tr("Change…"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                let entries: Vec<_> = lokalbot_ai::catalog::think_entries().collect();
-                menu = menu
-                    .scrollable(entries.len() + judge_remote.len() > 12)
-                    .label(lokalbot_i18n::tr("Local"));
-                for entry in entries {
-                    let input = judge_input.clone();
-                    let page = judge_page.clone();
-                    let id = entry.id.to_string();
-                    let label = format!("{} · {}", entry.display_name, size_label(entry.size_bytes));
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(judge_current == entry.id)
-                            .on_click(move |_, window, cx| {
-                                input.update(cx, |field, cx| {
-                                    field.set_value(id.clone(), window, cx);
-                                });
-                                page.update(cx, |page, cx| {
-                                    page.models.post_correction_saved = None;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                if !judge_remote.is_empty() {
-                    menu = menu.separator().label(lokalbot_i18n::tr("Remote Server"));
-                    for model in &judge_remote {
-                        let input = judge_input.clone();
-                        let page = judge_page.clone();
-                        let id = model.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(model.clone())
-                                .checked(judge_current == *model)
-                                .on_click(move |_, window, cx| {
-                                    input.update(cx, |field, cx| {
-                                        field.set_value(id.clone(), window, cx);
-                                    });
-                                    page.update(cx, |page, cx| {
-                                        page.models.post_correction_saved = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                }
-                menu
-            });
-        let critics_input = self.models.post_correction_critics.clone();
-        let critics_page = cx.entity();
-        let critics_current = draft_critics.clone();
-        let critics_remote = remote_models;
-        let critics_local_picker = Button::new("settings-pc-critics-local")
-            .outline()
-            .small()
-            .label(lokalbot_i18n::tr("Change…"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                let entries: Vec<_> = lokalbot_ai::catalog::think_entries().collect();
-                menu = menu
-                    .scrollable(entries.len() + critics_remote.len() > 12)
-                    .label(lokalbot_i18n::tr("Local"));
-                for entry in entries {
-                    let input = critics_input.clone();
-                    let page = critics_page.clone();
-                    let id = entry.id.to_string();
-                    let checked = critics_current.iter().any(|m| m == entry.id);
-                    let label = format!("{} · {}", entry.display_name, size_label(entry.size_bytes));
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .on_click(move |_, window, cx| {
-                                input.update(cx, |field, cx| {
-                                    let mut items: Vec<String> = field
-                                        .value()
-                                        .split(',')
-                                        .map(str::trim)
-                                        .filter(|m| !m.is_empty())
-                                        .map(str::to_string)
-                                        .collect();
-                                    if items.iter().any(|m| m == &id) {
-                                        items.retain(|m| m != &id);
-                                    } else {
-                                        items.push(id.clone());
-                                    }
-                                    field.set_value(items.join(", "), window, cx);
-                                });
-                                page.update(cx, |page, cx| {
-                                    page.models.post_correction_saved = None;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                if !critics_remote.is_empty() {
-                    menu = menu.separator().label(lokalbot_i18n::tr("Remote Server"));
-                    for model in &critics_remote {
-                        let input = critics_input.clone();
-                        let page = critics_page.clone();
-                        let id = model.clone();
-                        let checked = critics_current.iter().any(|m| m == model);
-                        menu = menu.item(
-                            PopupMenuItem::new(model.clone())
-                                .checked(checked)
-                                .on_click(move |_, window, cx| {
-                                    input.update(cx, |field, cx| {
-                                        let mut items: Vec<String> = field
-                                            .value()
-                                            .split(',')
-                                            .map(str::trim)
-                                            .filter(|m| !m.is_empty())
-                                            .map(str::to_string)
-                                            .collect();
-                                        if items.iter().any(|m| m == &id) {
-                                            items.retain(|m| m != &id);
-                                        } else {
-                                            items.push(id.clone());
-                                        }
-                                        field.set_value(items.join(", "), window, cx);
-                                    });
-                                    page.update(cx, |page, cx| {
-                                        page.models.post_correction_saved = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                }
-                menu
-            });
-        let stepper = |id_prefix: &'static str,
-                       label: &'static str,
-                       value: usize,
-                       step: usize,
-                       min: usize,
-                       max: usize,
-                       on_set: fn(&mut Settings, usize),
-                       cx: &App| {
-            let dec_data = data.clone();
-            let inc_data = data.clone();
-            h_flex()
-                .gap(px(10.))
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(ty::BODY)
-                        .text_color(cx.lb().text)
-                        .child(label),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("{id_prefix}-dec")))
-                        .outline()
-                        .xsmall()
-                        .label("-")
-                        .disabled(value <= min)
-                        .on_click(move |_, _, cx| {
-                            let next = value.saturating_sub(step).max(min);
-                            dec_data.update(cx, |d, cx| d.update_settings(|s| on_set(s, next), cx));
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w(px(36.))
-                        .text_size(ty::BODY)
-                        .text_color(cx.lb().text)
-                        .child(value.to_string()),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("{id_prefix}-inc")))
-                        .outline()
-                        .xsmall()
-                        .label("+")
-                        .disabled(value >= max)
-                        .on_click(move |_, _, cx| {
-                            let next = value.saturating_add(step).min(max);
-                            inc_data.update(cx, |d, cx| d.update_settings(|s| on_set(s, next), cx));
-                        }),
-                )
-        };
         let enabled_data = self.data.clone();
-        let critic_fail_data = self.data.clone();
-        let save_page = cx.entity();
         let mut form = v_flex()
             .w_full()
             .gap(px(14.))
@@ -2269,7 +1921,7 @@ impl SettingsPage {
                             lokalbot_i18n::tr("Enable LLM post-correction"),
                             Some(
                                 lokalbot_i18n::tr(
-                                    "Two-stage LLM repair after Multi-STT transcription",
+                                    "LLM repair after Multi-STT transcription",
                                 )
                                 .into(),
                             ),
@@ -2287,295 +1939,49 @@ impl SettingsPage {
                         },
                     )),
             )
-            .child(field(
-                lokalbot_i18n::tr("Server URL"),
-                &self.models.post_correction_url,
-                cx,
-            ))
             .child(
                 v_flex()
                     .gap(px(5.))
                     .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text)
-                            .child(lokalbot_i18n::tr("API key")),
-                    )
-                    .child(
                         h_flex()
-                            .gap(px(8.))
-                            .child(div().flex_1().min_w_0().child(pc_key_field))
-                            .when(has_pc_key, |row| {
-                                row.child(
-                                    Button::new("settings-clear-post-correction-key")
-                                        .outline()
-                                        .small()
-                                        .label(lokalbot_i18n::tr("Clear"))
-                                        .on_click(move |_, window, cx| {
-                                            clear_pc_page.update(cx, |page, cx| {
-                                                page.models.post_correction_key_dirty = false;
-                                                page.models.post_correction_key_saved = Some(false);
-                                                page.models.post_correction_saved = None;
-                                                page.data.update(cx, |data, cx| {
-                                                    data.update_config_and_settings(
-                                                        |profile, settings| {
-                                                            profile
-                                                                .transcription
-                                                                .post_correction
-                                                                .api_key
-                                                                .clear();
-                                                            settings
-                                                                .post_correction_api_key
-                                                                .clear();
-                                                        },
-                                                        cx,
-                                                    );
-                                                });
-                                                cx.notify();
-                                            });
-                                            clear_pc_key_input.update(cx, |field, cx| {
-                                                field.set_value("", window, cx)
-                                            });
-                                            let err_page = clear_pc_page.clone();
-                                            cx.spawn(async move |cx| {
-                                                let result = cx
-                                                    .background_spawn(async {
-                                                        lokalbot_engine::secrets::save_post_correction_api_key("")
-                                                    })
-                                                    .await;
-                                                if let Err(err) = result {
-                                                    err_page.update(cx, |page, cx| {
-                                                        page.data.update(cx, |data, cx| {
-                                                            data.show_error(
-                                                                lokalbot_i18n::format(
-                                                                    "The API key was not removed: {err}",
-                                                                    &[("err", format!("{err:#}"))],
-                                                                ),
-                                                                cx,
-                                                            );
-                                                        });
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                        }),
-                                )
-                            }),
-                    )
-                    .child(settings_row::help(pc_key_help, cx)),
-            )
-            .child(
-                v_flex()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text)
-                            .child(lokalbot_i18n::tr("Judge model")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
+                            .gap(px(12.))
+                            .items_center()
                             .child(
-                                div()
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(&self.models.post_correction_judge)),
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(ty::BODY)
+                                            .text_color(lb.text)
+                                            .child(lokalbot_i18n::tr("Active model")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(ty::SECONDARY)
+                                            .text_color(lb.text_secondary)
+                                            .child(active_model_label),
+                                    ),
                             )
-                            .child(judge_local_picker),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text)
-                            .child(lokalbot_i18n::tr("Critic models (comma-separated)")),
+                            .child(model_picker),
                     )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.models.post_correction_critics)),
-                            )
-                            .child(critics_local_picker),
-                    ),
-            )
-            .child(stepper(
-                "pc-segments",
-                lokalbot_i18n::tr("Segments per batch"),
-                settings.post_correction_segments_per_batch,
-                1,
-                1,
-                100,
-                |s, v| s.post_correction_segments_per_batch = v,
-                cx,
-            ))
-            .child(stepper(
-                "pc-timeout",
-                lokalbot_i18n::tr("Request timeout (seconds)"),
-                settings.post_correction_request_timeout_sec as usize,
-                15,
-                15,
-                3600,
-                |s, v| s.post_correction_request_timeout_sec = v as u64,
-                cx,
-            ))
-            .child(stepper(
-                "pc-concurrency",
-                lokalbot_i18n::tr("Max concurrent batches"),
-                settings.post_correction_max_concurrent_batches,
-                1,
-                1,
-                32,
-                |s, v| s.post_correction_max_concurrent_batches = v,
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .gap(px(12.))
-                    .items_center()
-                    .child(
-                        settings_row::label(
-                            lokalbot_i18n::tr("Continue if a critic fails"),
-                            None,
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(settings_row::switch(
-                        "settings.postCorrectionContinueOnCriticFailure",
-                        settings.post_correction_continue_on_critic_failure,
-                        move |on, _, cx| {
-                            critic_fail_data.update(cx, |d, cx| {
-                                d.update_settings(
-                                    |s| s.post_correction_continue_on_critic_failure = on,
-                                    cx,
-                                )
-                            });
-                        },
-                    )),
-            );
-        if needs_remote || !draft_url.is_empty() {
-            form = form.child(self.endpoint_disclosure(&draft_url, cx));
-        }
-        form = form
-            .child(
-                h_flex()
-                    .gap(px(12.))
-                    .items_center()
-                    .child(
-                        Button::new("settings-save-post-correction")
-                            .primary()
-                            .small()
-                            .label(lokalbot_i18n::tr("Save post-correction"))
-                            .on_click(move |_, window, cx| {
-                                save_page
-                                    .update(cx, |page, cx| page.save_post_correction(window, cx))
-                            }),
-                    )
-                    .when_some(self.models.post_correction_saved.clone(), |this, saved| {
-                        this.child(
-                            div()
-                                .text_size(ty::SECONDARY)
-                                .text_color(lb.text_secondary)
-                                .child(saved),
-                        )
-                    }),
-            )
-            .child(self.post_correction_connection_check_row(has_pc_changes, cx));
-        form
-    }
-
-    fn save_post_correction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self
-            .models
-            .post_correction_url
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let raw_key = self.models.post_correction_key.read(cx).value().to_string();
-        let judge = self
-            .models
-            .post_correction_judge
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let critics: Vec<String> = self
-            .models
-            .post_correction_critics
-            .read(cx)
-            .value()
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .collect();
-        let dirty = self.models.post_correction_key_dirty;
-        self.models.post_correction_key_dirty = false;
-        let trimmed_key = raw_key.trim().to_string();
-        let key_update =
-            (dirty && !lokalbot_core::text::is_masked_api_key(&trimmed_key)).then_some(trimmed_key);
-        self.data.update(cx, |data, cx| {
-            data.update_config_and_settings(
-                move |profile, settings| {
-                    profile.transcription.post_correction.api_key.clear();
-                    settings.post_correction_api_key.clear();
-                    settings.post_correction_base_url = url;
-                    if !judge.is_empty() {
-                        settings.post_correction_primary_judge_model = judge;
-                    }
-                    settings.post_correction_support_critic_models = critics;
-                    profile.sync_from_settings(settings);
-                },
-                cx,
-            );
-        });
-        if let Some(new_key) = key_update {
-            let has_key = !new_key.is_empty();
-            cx.spawn_in(window, async move |page, cx| {
-                let key_for_bg = new_key.clone();
-                let result = cx
-                    .background_spawn(async move {
-                        lokalbot_engine::secrets::save_post_correction_api_key(&key_for_bg)
-                    })
-                    .await;
-                let _ = page.update_in(cx, |page, window, cx| match result {
-                    Ok(()) => {
-                        page.models.post_correction_key_saved = Some(has_key);
-                        if has_key {
-                            page.models.post_correction_key.update(cx, |field, cx| {
-                                field.set_value(lokalbot_core::text::API_KEY_MASK, window, cx);
-                            });
-                        }
-                        page.models.post_correction_saved = Some(lokalbot_i18n::tr("Saved").into());
-                        cx.notify();
-                    }
-                    Err(err) => {
-                        page.data.update(cx, |data, cx| {
-                            data.show_error(
-                                lokalbot_i18n::format(
-                                    "The API key was not saved: {err}",
-                                    &[("err", format!("{err:#}"))],
+                    .when(
+                        settings.post_correction_use_online_service && !online_configured,
+                        |col| {
+                            col.child(settings_row::help(
+                                lokalbot_i18n::tr(
+                                    "Configure the server and model under Online services.",
                                 ),
                                 cx,
-                            );
-                        });
-                    }
-                });
-            })
-            .detach();
-        } else {
-            self.models.post_correction_saved = Some(lokalbot_i18n::tr("Saved").into());
-            cx.notify();
+                            ))
+                        },
+                    ),
+            );
+        if settings.post_correction_enabled {
+            form = form.child(self.post_correction_connection_check_row(false, cx));
         }
+        form
     }
 }
 
@@ -2613,8 +2019,7 @@ pub(crate) fn configured_remote_think_models(
     let remote_url = [
         Some(settings.openai_base_url.as_str())
             .filter(|u| !lokalbot_core::access::is_loopback_url(u)),
-        config_profile.map(|c| c.think.base_url.as_str()),
-        Some(settings.post_correction_base_url.as_str()),
+        config_profile.map(|c| c.online_service.base_url.as_str()),
         Some(settings.openai_base_url.as_str()),
     ]
     .into_iter()
@@ -2635,11 +2040,7 @@ pub(crate) fn configured_remote_think_models(
     };
     push(&settings.openai_model);
     if let Some(profile) = config_profile {
-        push(&profile.think.model);
-    }
-    push(&settings.post_correction_primary_judge_model);
-    for critic in &settings.post_correction_support_critic_models {
-        push(critic);
+        push(&profile.online_service.model);
     }
     (remote_url, models)
 }
@@ -3132,45 +2533,25 @@ mod tests {
     #[test]
     fn configured_remote_think_models_reads_config_without_local_sizes() {
         let mut settings = Settings {
-            post_correction_base_url: "https://ai-gateway.example.local/v1".into(),
-            post_correction_primary_judge_model: "Qwen/Qwen3.8-27B".into(),
-            post_correction_support_critic_models: vec![
-                "gemma-4-31B-it".into(),
-                "qwen3.5-4b".into(),
-                "gpt-oss-120b".into(),
-            ],
+            openai_base_url: "https://ai-gateway.example.local/v1".into(),
+            openai_model: "Qwen/Qwen3.8-27B".into(),
             ..Settings::default()
         };
         let mut profile = lokalbot_core::ConfigProfile::default();
-        profile.think.model = "Qwen3.8-27B".into();
+        profile.online_service.base_url = "https://ai-gateway.example.local/v1".into();
+        profile.online_service.model = "Qwen3.8-27B".into();
 
         let (url, models) = configured_remote_think_models(&settings, Some(&profile));
         assert_eq!(url.as_deref(), Some("https://ai-gateway.example.local/v1"));
-        assert_eq!(
-            models,
-            vec![
-                "Qwen3.8-27B",
-                "Qwen/Qwen3.8-27B",
-                "gemma-4-31B-it",
-                "gpt-oss-120b",
-            ]
-        );
-        let label = remote_think_model_label(&models[0], url.as_deref());
+        assert_eq!(models, vec!["Qwen/Qwen3.8-27B", "Qwen3.8-27B"]);
+        let label = remote_think_model_label(&models[1], url.as_deref());
         assert_eq!(label, "Qwen3.8-27B · ai-gateway.example.local");
         assert!(!label.contains("GB"));
         assert!(!label.contains("MB"));
 
-        settings.openai_model = "gpt-oss-120b".into();
+        settings.openai_model = "Qwen3.8-27B".into();
         let (_, deduped) = configured_remote_think_models(&settings, Some(&profile));
-        assert_eq!(
-            deduped,
-            vec![
-                "gpt-oss-120b",
-                "Qwen3.8-27B",
-                "Qwen/Qwen3.8-27B",
-                "gemma-4-31B-it",
-            ]
-        );
+        assert_eq!(deduped, vec!["Qwen3.8-27B"]);
     }
 
     #[test]
