@@ -7,10 +7,10 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Sizable as _, TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
-    img, px,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowControlArea, div, img, px,
 };
 
 use crate::pages::{
@@ -558,6 +558,10 @@ fn privacy_line(
         )
 }
 
+fn should_copy_toast(click_count: usize) -> bool {
+    click_count >= 2
+}
+
 pub fn toast(data: &Entity<AppData>, cx: &App) -> Option<AnyElement> {
     let toast = data.read(cx).toast.clone()?;
     let lb = cx.lb().clone();
@@ -566,7 +570,9 @@ pub fn toast(data: &Entity<AppData>, cx: &App) -> Option<AnyElement> {
     } else {
         lb.accent_text
     };
-    let data = data.clone();
+    let message = toast.message.clone();
+    let copy_data = data.clone();
+    let dismiss_data = data.clone();
     Some(
         div()
             .p(px(12.))
@@ -581,21 +587,41 @@ pub fn toast(data: &Entity<AppData>, cx: &App) -> Option<AnyElement> {
                     .border_1()
                     .border_color(tint.opacity(0.4))
                     .shadow_md()
-                    .child(ui::icon(
-                        if toast.is_error {
-                            Ico::TriangleAlert
-                        } else {
-                            Ico::CircleCheck
-                        },
-                        px(16.),
-                        tint,
-                    ))
                     .child(
-                        div()
+                        h_flex()
+                            .id("toast-message")
                             .flex_1()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.text)
-                            .child(toast.message),
+                            .min_w_0()
+                            .gap(px(10.))
+                            .items_center()
+                            .cursor_pointer()
+                            .on_click(move |event: &ClickEvent, _, cx| {
+                                if should_copy_toast(event.click_count()) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        message.to_string(),
+                                    ));
+                                    copy_data.update(cx, |data, cx| {
+                                        data.show_message(lokalbot_i18n::tr("Copied."), cx)
+                                    });
+                                }
+                            })
+                            .child(ui::icon(
+                                if toast.is_error {
+                                    Ico::TriangleAlert
+                                } else {
+                                    Ico::CircleCheck
+                                },
+                                px(16.),
+                                tint,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text)
+                                    .child(toast.message),
+                            ),
                     )
                     .child(
                         div()
@@ -603,7 +629,7 @@ pub fn toast(data: &Entity<AppData>, cx: &App) -> Option<AnyElement> {
                             .cursor_pointer()
                             .child(ui::icon(Ico::X, px(14.), lb.text_secondary))
                             .on_click(move |_, _, cx| {
-                                data.update(cx, |data, cx| data.dismiss_toast(cx))
+                                dismiss_data.update(cx, |data, cx| data.dismiss_toast(cx))
                             }),
                     ),
             )
@@ -975,5 +1001,13 @@ mod tests {
         assert_eq!(companion_line(0), "Phones & tablets: none paired");
         assert_eq!(companion_line(1), "Copy on 1 paired device");
         assert_eq!(companion_line(3), "Copies on 3 paired devices");
+    }
+
+    #[test]
+    fn double_clicking_toast_copies_message() {
+        assert!(!should_copy_toast(0));
+        assert!(!should_copy_toast(1));
+        assert!(should_copy_toast(2));
+        assert!(should_copy_toast(3));
     }
 }
