@@ -349,9 +349,11 @@ pub fn events_for_meeting(
 ) -> MeetingCalendarLookup {
     let links = crate::secrets::calendar_links().unwrap_or_default();
     let evolution = settings.calendar_evolution_enabled && cfg!(target_os = "linux");
+    let outlook = settings.calendar_outlook_enabled && cfg!(windows);
     let sources = CalendarSources {
         links,
         evolution,
+        outlook,
     };
     if sources.is_empty() {
         return MeetingCalendarLookup::default();
