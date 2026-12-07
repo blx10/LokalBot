@@ -1152,8 +1152,8 @@ static EN: &[(&str, &str)] = &[
     ("Email accounts", "Email accounts"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Email addresses stay in this meeting's local metadata and help distinguish guests."),
     ("Emoji autocomplete", "Emoji autocomplete"),
-    ("Enable Shadow Mode shortcut", "Enable Shadow Mode shortcut"),
     ("Enable LLM post-correction", "Enable LLM post-correction"),
+    ("Enable Shadow Mode shortcut", "Enable Shadow Mode shortcut"),
     ("Enable autocomplete", "Enable autocomplete"),
     ("Enable dictation shortcut", "Enable dictation shortcut"),
     ("Enable safe local routines", "Enable safe local routines"),
@@ -4038,6 +4038,7 @@ static EN: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} sec"),
     ("⌘-click rows to add or remove them.", "⌘-click rows to add or remove them."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
@@ -5163,8 +5164,8 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("Email accounts", "邮件账户"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "电子邮件地址保存在此会议的本地元数据中，用于区分受邀者。"),
     ("Emoji autocomplete", "表情符号自动补全"),
-    ("Enable Shadow Mode shortcut", "启用影子模式快捷键"),
     ("Enable LLM post-correction", "启用 LLM 后校正"),
+    ("Enable Shadow Mode shortcut", "启用影子模式快捷键"),
     ("Enable autocomplete", "启用自动补全"),
     ("Enable dictation shortcut", "启用听写快捷键"),
     ("Enable safe local routines", "启用安全的本地例行任务"),
@@ -8049,6 +8050,7 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} 秒"),
     ("⌘-click rows to add or remove them.", "按住 ⌘ 点按各行可添加或移除。"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
@@ -9174,8 +9176,8 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("Email accounts", "電子郵件帳戶"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "電子郵件地址會保留在此會議的本機中繼資料中，用來區分受邀者。"),
     ("Emoji autocomplete", "表情符號自動完成"),
-    ("Enable Shadow Mode shortcut", "啟用影子模式快速鍵"),
     ("Enable LLM post-correction", "啟用 LLM 後校正"),
+    ("Enable Shadow Mode shortcut", "啟用影子模式快速鍵"),
     ("Enable autocomplete", "啟用自動完成"),
     ("Enable dictation shortcut", "啟用聽寫快速鍵"),
     ("Enable safe local routines", "啟用安全的本機例行任務"),
@@ -12060,6 +12062,7 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} 秒"),
     ("⌘-click rows to add or remove them.", "按住 ⌘ 點按各列可加入或移除。"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static HI: &[(&str, &str)] = &[
@@ -13185,8 +13188,8 @@ static HI: &[(&str, &str)] = &[
     ("Email accounts", "ईमेल खाते"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "ईमेल पते इस मीटिंग के स्थानीय मेटाडेटा में रहते हैं और मेहमानों को अलग पहचानने में मदद करते हैं।"),
     ("Emoji autocomplete", "इमोजी स्वतः पूर्णता"),
-    ("Enable Shadow Mode shortcut", "शैडो मोड शॉर्टकट चालू करें"),
     ("Enable LLM post-correction", "LLM पोस्ट-करेक्शन सक्षम करें"),
+    ("Enable Shadow Mode shortcut", "शैडो मोड शॉर्टकट चालू करें"),
     ("Enable autocomplete", "स्वतः पूर्णता चालू करें"),
     ("Enable dictation shortcut", "डिक्टेशन शॉर्टकट चालू करें"),
     ("Enable safe local routines", "सुरक्षित स्थानीय दिनचर्याएँ चालू करें"),
@@ -16071,6 +16074,7 @@ static HI: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} सेकंड"),
     ("⌘-click rows to add or remove them.", "पंक्तियाँ जोड़ने या हटाने के लिए ⌘-क्लिक करें।"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static ES: &[(&str, &str)] = &[
@@ -17196,8 +17200,8 @@ static ES: &[(&str, &str)] = &[
     ("Email accounts", "Cuentas de correo"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Las direcciones de correo permanecen en los metadatos locales de esta reunión y ayudan a distinguir a los invitados."),
     ("Emoji autocomplete", "Autocompletado de emojis"),
-    ("Enable Shadow Mode shortcut", "Activar el atajo del Modo Sombra"),
     ("Enable LLM post-correction", "Activar poscorrección con LLM"),
+    ("Enable Shadow Mode shortcut", "Activar el atajo del Modo Sombra"),
     ("Enable autocomplete", "Activar autocompletado"),
     ("Enable dictation shortcut", "Activar atajo de dictado"),
     ("Enable safe local routines", "Activar rutinas locales seguras"),
@@ -20082,6 +20086,7 @@ static ES: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} s"),
     ("⌘-click rows to add or remove them.", "Haz ⌘-clic en las filas para añadirlas o quitarlas."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static AR: &[(&str, &str)] = &[
@@ -21207,8 +21212,8 @@ static AR: &[(&str, &str)] = &[
     ("Email accounts", "حسابات البريد الإلكتروني"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "تبقى عناوين البريد الإلكتروني في البيانات الوصفية المحلية لهذا الاجتماع وتساعد في التمييز بين الضيوف."),
     ("Emoji autocomplete", "الإكمال التلقائي للرموز التعبيرية"),
-    ("Enable Shadow Mode shortcut", "تفعيل اختصار الوضع الظلي"),
     ("Enable LLM post-correction", "تفعيل التصحيح اللاحق عبر LLM"),
+    ("Enable Shadow Mode shortcut", "تفعيل اختصار الوضع الظلي"),
     ("Enable autocomplete", "تفعيل الإكمال التلقائي"),
     ("Enable dictation shortcut", "تفعيل اختصار الإملاء"),
     ("Enable safe local routines", "تفعيل المهام الدورية المحلية الآمنة"),
@@ -24093,6 +24098,7 @@ static AR: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} ثانية"),
     ("⌘-click rows to add or remove them.", "انقر على الصفوف مع ⌘ لإضافتها أو إزالتها."),
     ("▶ {stamp} · {speaker}", "◀ {stamp} · {speaker}"),
+
 ];
 
 static FR: &[(&str, &str)] = &[
@@ -25218,8 +25224,8 @@ static FR: &[(&str, &str)] = &[
     ("Email accounts", "Comptes e-mail"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Les adresses e-mail restent dans les métadonnées locales de cette réunion et servent à distinguer les invités."),
     ("Emoji autocomplete", "Saisie prédictive d’emoji"),
-    ("Enable Shadow Mode shortcut", "Activer le raccourci du Mode Ombre"),
     ("Enable LLM post-correction", "Activer la post-correction LLM"),
+    ("Enable Shadow Mode shortcut", "Activer le raccourci du Mode Ombre"),
     ("Enable autocomplete", "Activer la saisie prédictive"),
     ("Enable dictation shortcut", "Activer le raccourci de dictée"),
     ("Enable safe local routines", "Activer les routines locales sécurisées"),
@@ -28104,6 +28110,7 @@ static FR: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} s"),
     ("⌘-click rows to add or remove them.", "Cliquez sur des lignes avec ⌘ pour les ajouter ou les retirer."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static BN: &[(&str, &str)] = &[
@@ -29229,8 +29236,8 @@ static BN: &[(&str, &str)] = &[
     ("Email accounts", "ইমেইল অ্যাকাউন্ট"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "ইমেইল ঠিকানা এই মিটিংয়ের স্থানীয় মেটাডেটায় থাকে এবং অতিথিদের আলাদা করে চিনতে সাহায্য করে।"),
     ("Emoji autocomplete", "ইমোজি স্বয়ংসম্পূর্ণ"),
-    ("Enable Shadow Mode shortcut", "শ্যাডো মোড শর্টকাট চালু করুন"),
     ("Enable LLM post-correction", "LLM পোস্ট-কারেকশন সক্রিয় করুন"),
+    ("Enable Shadow Mode shortcut", "শ্যাডো মোড শর্টকাট চালু করুন"),
     ("Enable autocomplete", "স্বয়ংসম্পূর্ণ চালু করুন"),
     ("Enable dictation shortcut", "শ্রুতিলিখনের শর্টকাট চালু করুন"),
     ("Enable safe local routines", "নিরাপদ স্থানীয় রুটিন চালু করুন"),
@@ -32115,6 +32122,7 @@ static BN: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} সেকেন্ড"),
     ("⌘-click rows to add or remove them.", "সারি যোগ করতে বা বাদ দিতে ⌘-ক্লিক করুন।"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static PT: &[(&str, &str)] = &[
@@ -33240,8 +33248,8 @@ static PT: &[(&str, &str)] = &[
     ("Email accounts", "Contas de e-mail"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Os endereços de e-mail ficam nos metadados locais desta reunião e ajudam a distinguir os convidados."),
     ("Emoji autocomplete", "Autocompletar emojis"),
-    ("Enable Shadow Mode shortcut", "Ativar atalho do Modo Sombra"),
     ("Enable LLM post-correction", "Ativar pós-correção por LLM"),
+    ("Enable Shadow Mode shortcut", "Ativar atalho do Modo Sombra"),
     ("Enable autocomplete", "Ativar autocompletar"),
     ("Enable dictation shortcut", "Ativar atalho de ditado"),
     ("Enable safe local routines", "Ativar rotinas locais seguras"),
@@ -36126,6 +36134,7 @@ static PT: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} s"),
     ("⌘-click rows to add or remove them.", "Clique com ⌘ nas linhas para adicioná-las ou removê-las."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static ID: &[(&str, &str)] = &[
@@ -37251,8 +37260,8 @@ static ID: &[(&str, &str)] = &[
     ("Email accounts", "Akun email"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Alamat email tetap berada dalam metadata lokal rapat ini dan membantu membedakan tamu."),
     ("Emoji autocomplete", "Pelengkapan otomatis emoji"),
-    ("Enable Shadow Mode shortcut", "Aktifkan pintasan Mode Bayangan"),
     ("Enable LLM post-correction", "Aktifkan pasca-koreksi LLM"),
+    ("Enable Shadow Mode shortcut", "Aktifkan pintasan Mode Bayangan"),
     ("Enable autocomplete", "Aktifkan pelengkapan otomatis"),
     ("Enable dictation shortcut", "Aktifkan pintasan dikte"),
     ("Enable safe local routines", "Aktifkan rutinitas lokal yang aman"),
@@ -40137,6 +40146,7 @@ static ID: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} dtk"),
     ("⌘-click rows to add or remove them.", "⌘-klik baris untuk menambah atau menghapusnya."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static UR: &[(&str, &str)] = &[
@@ -41262,8 +41272,8 @@ static UR: &[(&str, &str)] = &[
     ("Email accounts", "ای میل اکاؤنٹس"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "ای میل پتے اس اجلاس کے مقامی میٹاڈیٹا میں رہتے ہیں اور مہمانوں میں فرق کرنے میں مدد دیتے ہیں۔"),
     ("Emoji autocomplete", "ایموجی کی خودکار تکمیل"),
-    ("Enable Shadow Mode shortcut", "شیڈو موڈ کا شارٹ کٹ فعال کریں"),
     ("Enable LLM post-correction", "LLM پوسٹ کریکشن فعال کریں"),
+    ("Enable Shadow Mode shortcut", "شیڈو موڈ کا شارٹ کٹ فعال کریں"),
     ("Enable autocomplete", "خودکار تکمیل فعال کریں"),
     ("Enable dictation shortcut", "صوتی املا کا شارٹ کٹ فعال کریں"),
     ("Enable safe local routines", "محفوظ مقامی معمول کے کام فعال کریں"),
@@ -44148,6 +44158,7 @@ static UR: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} سیکنڈ"),
     ("⌘-click rows to add or remove them.", "قطاریں شامل کرنے یا ہٹانے کے لیے ⌘-کلک کریں۔"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static RU: &[(&str, &str)] = &[
@@ -45273,8 +45284,8 @@ static RU: &[(&str, &str)] = &[
     ("Email accounts", "Почтовые аккаунты"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Адреса электронной почты остаются в локальных метаданных этой встречи и помогают различать гостей."),
     ("Emoji autocomplete", "Автодополнение эмодзи"),
-    ("Enable Shadow Mode shortcut", "Включить сочетание клавиш для Теневого режима"),
     ("Enable LLM post-correction", "Включить постобработку LLM"),
+    ("Enable Shadow Mode shortcut", "Включить сочетание клавиш для Теневого режима"),
     ("Enable autocomplete", "Включить автодополнение"),
     ("Enable dictation shortcut", "Включить сочетание диктовки"),
     ("Enable safe local routines", "Включить безопасные локальные процедуры"),
@@ -48159,6 +48170,7 @@ static RU: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} сек"),
     ("⌘-click rows to add or remove them.", "Щёлкайте строки с ⌘, чтобы добавить или убрать их."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static DE: &[(&str, &str)] = &[
@@ -49284,8 +49296,8 @@ static DE: &[(&str, &str)] = &[
     ("Email accounts", "E-Mail-Konten"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "E-Mail-Adressen bleiben in den lokalen Metadaten dieser Besprechung und helfen, Gäste zu unterscheiden."),
     ("Emoji autocomplete", "Emoji-Autovervollständigung"),
-    ("Enable Shadow Mode shortcut", "Kurzbefehl für Shadow-Modus aktivieren"),
     ("Enable LLM post-correction", "LLM-Nachkorrektur aktivieren"),
+    ("Enable Shadow Mode shortcut", "Kurzbefehl für Shadow-Modus aktivieren"),
     ("Enable autocomplete", "Autovervollständigung aktivieren"),
     ("Enable dictation shortcut", "Diktierkürzel aktivieren"),
     ("Enable safe local routines", "Sichere lokale Routinen aktivieren"),
@@ -52170,6 +52182,7 @@ static DE: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} Sek."),
     ("⌘-click rows to add or remove them.", "Mit ⌘-Klick Zeilen hinzufügen oder entfernen."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static JA: &[(&str, &str)] = &[
@@ -53295,8 +53308,8 @@ static JA: &[(&str, &str)] = &[
     ("Email accounts", "メールアカウント"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "メールアドレスはこの会議のローカルメタデータに保存され、ゲストの識別に使われます。"),
     ("Emoji autocomplete", "絵文字の自動補完"),
-    ("Enable Shadow Mode shortcut", "シャドウモードのショートカットを有効にする"),
     ("Enable LLM post-correction", "LLM 事後補正を有効にする"),
+    ("Enable Shadow Mode shortcut", "シャドウモードのショートカットを有効にする"),
     ("Enable autocomplete", "自動補完を有効にする"),
     ("Enable dictation shortcut", "音声入力ショートカットを有効にする"),
     ("Enable safe local routines", "安全なローカルルーチンを有効にする"),
@@ -56181,6 +56194,7 @@ static JA: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} 秒"),
     ("⌘-click rows to add or remove them.", "⌘キーを押しながらクリックすると行を追加・解除できます。"),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static PCM: &[(&str, &str)] = &[
@@ -57306,8 +57320,8 @@ static PCM: &[(&str, &str)] = &[
     ("Email accounts", "Email accounts"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Email addresses dey stay for this meeting local metadata and help tell guests apart."),
     ("Emoji autocomplete", "Auto-complete emoji"),
-    ("Enable Shadow Mode shortcut", "Turn on shortcut for Shadow Mode"),
     ("Enable LLM post-correction", "Turn on LLM post-correction"),
+    ("Enable Shadow Mode shortcut", "Turn on shortcut for Shadow Mode"),
     ("Enable autocomplete", "Turn on auto-complete"),
     ("Enable dictation shortcut", "Turn on dictation shortcut"),
     ("Enable safe local routines", "Turn on safe local routines"),
@@ -60192,6 +60206,7 @@ static PCM: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} sec"),
     ("⌘-click rows to add or remove them.", "⌘-click rows to add or remove dem."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static AR_EG: &[(&str, &str)] = &[
@@ -61317,8 +61332,8 @@ static AR_EG: &[(&str, &str)] = &[
     ("Email accounts", "حسابات الإيميل"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "عناوين الإيميل بتفضل في البيانات الوصفية المحلية للاجتماع ده وبتساعد تميّز الضيوف."),
     ("Emoji autocomplete", "الإكمال التلقائي للرموز التعبيرية"),
-    ("Enable Shadow Mode shortcut", "تفعيل اختصار وضع الظل"),
     ("Enable LLM post-correction", "تفعيل التصحيح اللاحق عبر LLM"),
+    ("Enable Shadow Mode shortcut", "تفعيل اختصار وضع الظل"),
     ("Enable autocomplete", "فعّل الإكمال التلقائي"),
     ("Enable dictation shortcut", "فعّل اختصار الإملاء"),
     ("Enable safe local routines", "فعّل المهام الدورية المحلية الآمنة"),
@@ -64203,6 +64218,7 @@ static AR_EG: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} ثانية"),
     ("⌘-click rows to add or remove them.", "دوس على الصفوف مع ⌘ عشان تضيفها أو تشيلها."),
     ("▶ {stamp} · {speaker}", "◀ {stamp} · {speaker}"),
+
 ];
 
 static MR: &[(&str, &str)] = &[
@@ -65328,8 +65344,8 @@ static MR: &[(&str, &str)] = &[
     ("Email accounts", "ईमेल खाती"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "ईमेल पत्ते या बैठकीच्या स्थानिक मेटाडेटामध्ये राहतात आणि पाहुणे वेगळे ओळखण्यास मदत करतात."),
     ("Emoji autocomplete", "इमोजी स्वयंपूर्णता"),
-    ("Enable Shadow Mode shortcut", "शॅडो मोड शॉर्टकट सुरू करा"),
     ("Enable LLM post-correction", "LLM पोस्ट-करेक्शन सक्षम करा"),
+    ("Enable Shadow Mode shortcut", "शॅडो मोड शॉर्टकट सुरू करा"),
     ("Enable autocomplete", "स्वयंपूर्णता सुरू करा"),
     ("Enable dictation shortcut", "श्रुतलेखन शॉर्टकट सुरू करा"),
     ("Enable safe local routines", "सुरक्षित स्थानिक दिनक्रम सुरू करा"),
@@ -68214,6 +68230,7 @@ static MR: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} सेकंद"),
     ("⌘-click rows to add or remove them.", "ओळी जोडण्यासाठी किंवा काढण्यासाठी ⌘-क्लिक करा."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static VI: &[(&str, &str)] = &[
@@ -69339,8 +69356,8 @@ static VI: &[(&str, &str)] = &[
     ("Email accounts", "Tài khoản email"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Địa chỉ email ở trong siêu dữ liệu cục bộ của cuộc họp này và giúp phân biệt khách mời."),
     ("Emoji autocomplete", "Tự động hoàn thành biểu tượng cảm xúc"),
-    ("Enable Shadow Mode shortcut", "Bật phím tắt Chế độ Bóng"),
     ("Enable LLM post-correction", "Bật hậu hiệu chỉnh LLM"),
+    ("Enable Shadow Mode shortcut", "Bật phím tắt Chế độ Bóng"),
     ("Enable autocomplete", "Bật tự động hoàn thành"),
     ("Enable dictation shortcut", "Bật phím tắt đọc chính tả"),
     ("Enable safe local routines", "Bật tác vụ định kỳ cục bộ an toàn"),
@@ -72225,6 +72242,7 @@ static VI: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} giây"),
     ("⌘-click rows to add or remove them.", "Nhấn ⌘ và bấm vào các hàng để thêm hoặc bỏ chúng."),
     ("▶ {stamp} · {speaker}", "► {stamp} · {speaker}"),
+
 ];
 
 static TE: &[(&str, &str)] = &[
@@ -73350,8 +73368,8 @@ static TE: &[(&str, &str)] = &[
     ("Email accounts", "ఇమెయిల్ ఖాతాలు"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "ఇమెయిల్ చిరునామాలు ఈ సమావేశ స్థానిక మెటాడేటాలో ఉంటాయి, అతిథులను వేరు చేసి గుర్తించడంలో సహాయపడతాయి."),
     ("Emoji autocomplete", "ఎమోజీ స్వయంపూర్తి"),
-    ("Enable Shadow Mode shortcut", "షాడో మోడ్ సత్వరమార్గాన్ని ప్రారంభించండి"),
     ("Enable LLM post-correction", "LLM పోస్ట్-కరెక్షన్ ప్రారంభించండి"),
+    ("Enable Shadow Mode shortcut", "షాడో మోడ్ సత్వరమార్గాన్ని ప్రారంభించండి"),
     ("Enable autocomplete", "స్వయంపూర్తిని ప్రారంభించండి"),
     ("Enable dictation shortcut", "డిక్టేషన్ షార్ట్‌కట్ ప్రారంభించండి"),
     ("Enable safe local routines", "సురక్షిత స్థానిక దినచర్యలను ప్రారంభించండి"),
@@ -76236,6 +76254,7 @@ static TE: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} సె"),
     ("⌘-click rows to add or remove them.", "వరుసలను జోడించడానికి లేదా తీసివేయడానికి ⌘-క్లిక్ చేయండి."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static SW: &[(&str, &str)] = &[
@@ -77361,8 +77380,8 @@ static SW: &[(&str, &str)] = &[
     ("Email accounts", "Akaunti za barua pepe"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Anwani za barua pepe hubaki kwenye metadata ya ndani ya mkutano huu na husaidia kutofautisha wageni."),
     ("Emoji autocomplete", "Ukamilishaji otomatiki wa emoji"),
-    ("Enable Shadow Mode shortcut", "Washa njia ya mkato ya Hali ya Kivuli"),
     ("Enable LLM post-correction", "Washa marekebisho ya baadaye ya LLM"),
+    ("Enable Shadow Mode shortcut", "Washa njia ya mkato ya Hali ya Kivuli"),
     ("Enable autocomplete", "Washa ukamilishaji otomatiki"),
     ("Enable dictation shortcut", "Washa njia ya mkato ya imla"),
     ("Enable safe local routines", "Washa ratiba salama za ndani"),
@@ -80247,6 +80266,7 @@ static SW: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ sekunde {0}"),
     ("⌘-click rows to add or remove them.", "Bofya safu kwa ⌘ ili kuziongeza au kuziondoa."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static HA: &[(&str, &str)] = &[
@@ -81372,8 +81392,8 @@ static HA: &[(&str, &str)] = &[
     ("Email accounts", "Asusun imel"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Adireshin imel yana nan cikin bayanan wannan taro a gida kuma yana taimaka bambance baƙi."),
     ("Emoji autocomplete", "Kammala emoji kai tsaye"),
-    ("Enable Shadow Mode shortcut", "Kunna gajeriyar hanyar Yanayin Inuwa"),
     ("Enable LLM post-correction", "Kunna gyaran rubutu na LLM"),
+    ("Enable Shadow Mode shortcut", "Kunna gajeriyar hanyar Yanayin Inuwa"),
     ("Enable autocomplete", "Kunna kammalawa kai tsaye"),
     ("Enable dictation shortcut", "Kunna gajeriyar hanyar faɗa don rubutawa"),
     ("Enable safe local routines", "Kunna amintattun ayyuka na yau da kullum a gida"),
@@ -84258,6 +84278,7 @@ static HA: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ daƙiƙa {0}"),
     ("⌘-click rows to add or remove them.", "Danna layuka da ⌘ don ƙara su ko cire su."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static KO: &[(&str, &str)] = &[
@@ -85383,8 +85404,8 @@ static KO: &[(&str, &str)] = &[
     ("Email accounts", "이메일 계정"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "이메일 주소는 이 회의의 로컬 메타데이터에만 저장되며 참석자를 구분하는 데 사용됩니다."),
     ("Emoji autocomplete", "이모티콘 자동 완성"),
-    ("Enable Shadow Mode shortcut", "섀도우 모드 단축키 활성화"),
     ("Enable LLM post-correction", "LLM 사후 보정 사용"),
+    ("Enable Shadow Mode shortcut", "섀도우 모드 단축키 활성화"),
     ("Enable autocomplete", "자동 완성 활성화"),
     ("Enable dictation shortcut", "받아쓰기 단축키 활성화"),
     ("Enable safe local routines", "안전한 로컬 루틴 활성화"),
@@ -88269,6 +88290,7 @@ static KO: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0}초"),
     ("⌘-click rows to add or remove them.", "⌘-클릭으로 행을 추가하거나 제외합니다."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static IT: &[(&str, &str)] = &[
@@ -89394,8 +89416,8 @@ static IT: &[(&str, &str)] = &[
     ("Email accounts", "Account email"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Gli indirizzi email restano nei metadati locali di questa riunione e aiutano a distinguere gli ospiti."),
     ("Emoji autocomplete", "Completamento automatico delle emoji"),
-    ("Enable Shadow Mode shortcut", "Attiva la scorciatoia Modalità Ombra"),
     ("Enable LLM post-correction", "Abilita post-correzione LLM"),
+    ("Enable Shadow Mode shortcut", "Attiva la scorciatoia Modalità Ombra"),
     ("Enable autocomplete", "Attiva il completamento automatico"),
     ("Enable dictation shortcut", "Attiva l’abbreviazione della dettatura"),
     ("Enable safe local routines", "Attiva le routine locali sicure"),
@@ -92280,6 +92302,7 @@ static IT: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} s"),
     ("⌘-click rows to add or remove them.", "Fai ⌘-clic sulle righe per aggiungerle o rimuoverle."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 static SR_LATN: &[(&str, &str)] = &[
@@ -93405,8 +93428,8 @@ static SR_LATN: &[(&str, &str)] = &[
     ("Email accounts", "Nalozi e-pošte"),
     ("Email addresses stay in this meeting's local metadata and help distinguish guests.", "Adrese e-pošte ostaju u lokalnim metapodacima ovog sastanka i pomažu u razlikovanju gostiju."),
     ("Emoji autocomplete", "Automatsko dovršavanje emodžija"),
-    ("Enable Shadow Mode shortcut", "Uključi prečicu za Shadow režim"),
     ("Enable LLM post-correction", "Omogući LLM naknadnu ispravku"),
+    ("Enable Shadow Mode shortcut", "Uključi prečicu za Shadow režim"),
     ("Enable autocomplete", "Uključi automatsko dovršavanje"),
     ("Enable dictation shortcut", "Uključi prečicu za diktiranje"),
     ("Enable safe local routines", "Uključi bezbedne lokalne rutine"),
@@ -96291,6 +96314,7 @@ static SR_LATN: &[(&str, &str)] = &[
     ("≈ {0} sec", "≈ {0} sek"),
     ("⌘-click rows to add or remove them.", "Kliknite na redove uz ⌘ da ih dodate ili uklonite."),
     ("▶ {stamp} · {speaker}", "▶ {stamp} · {speaker}"),
+
 ];
 
 pub(crate) static TABLES: &[(&str, &[(&str, &str)])] = &[
